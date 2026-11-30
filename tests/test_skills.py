@@ -508,6 +508,8 @@ def test_reader_packager_skill_domain_requirements():
         "novel_reader_export",
         "novel_reader_validate_pack",
         "novel_reader_archive_asset",
+        "novel_reader_audit_pack",
+        "novel_reader_optimize_pack",
         "ddbook_init_project",
         "ddbook_draft_chapter_from_text",
         "ddbook_upsert_chapter",
@@ -536,6 +538,8 @@ def test_reader_packager_skill_domain_requirements():
         "ddnovel reader validate",
         "ddnovel reader pack",
         "ddnovel reader archive",
+        "ddnovel reader audit",
+        "ddnovel reader optimize",
         "资产清单.yaml",
         "不同装扮",
         "动作/姿态差分",
@@ -545,5 +549,8 @@ def test_reader_packager_skill_domain_requirements():
         "旗舰精装档",
         "unlock_gallery_id",
         "ZIP Store",
+        "WebP",
+        "肉眼一眼可辨",
+        "禁止按章生产一次性立绘",
     ):
         assert required_token in body, f"dd-reader-packager 缺少关键规范内容: {required_token}"

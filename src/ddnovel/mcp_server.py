@@ -30,9 +30,11 @@ from ddnovel.core import (
     ProgressiveParser,
     ReaderExporter,
     SqliteIndexer,
+    audit_reader_pack,
     build_reader_patch,
     estimate_tokens,
     lint_model_setting_doc,
+    optimize_reader_pack,
     pack_reader_book,
     validate_reader_target,
 )
@@ -127,6 +129,8 @@ MCP_TOOL_NAMES: Final[tuple[str, ...]] = (
     "novel_reader_export",
     "novel_reader_validate_pack",
     "novel_reader_archive_asset",
+    "novel_reader_audit_pack",
+    "novel_reader_optimize_pack",
 )
 
 _CATEGORY_DIR_MAP: Final[dict[SettingCategory, str]] = {
@@ -1779,6 +1783,8 @@ def create_server(book_dir: Path | str | None = None) -> FastMCP:
         book_id: str | None = None,
         revision: int | None = None,
         accent_color: str = "#6CE5E8",
+        optimize_webp: bool = False,
+        webp_quality: int = 86,
         reader_dir: str | None = None,
         book_dir: str | None = None,
     ) -> str:
@@ -1798,6 +1804,8 @@ def create_server(book_dir: Path | str | None = None) -> FastMCP:
                     reader_dir=reader_dir,
                     book_id=book_id,
                     accent_color=accent_color,
+                    optimize_webp=optimize_webp,
+                    webp_quality=webp_quality,
                 )
             else:
                 res = exporter.export_book(
@@ -1811,6 +1819,8 @@ def create_server(book_dir: Path | str | None = None) -> FastMCP:
                     book_id=book_id,
                     revision=revision,
                     accent_color=accent_color,
+                    optimize_webp=optimize_webp,
+                    webp_quality=webp_quality,
                 )
             dumped = res.to_dict()
             val_ok = bool((res.validation or {}).get("ok", False))
@@ -1981,6 +1991,97 @@ def create_server(book_dir: Path | str | None = None) -> FastMCP:
             )
         except (FileNotFoundError, KeyError, ValueError, ValidationError, RuntimeError) as exc:
             return _format_error(exc, tool_name="novel_reader_archive_asset")
+
+    @mcp.tool(name="novel_reader_audit_pack")
+    async def novel_reader_audit_pack(
+        source_dir: str | None = None,
+        similarity_threshold: float = 4.0,
+        max_pairs: int = 50,
+        book_dir: str | None = None,
+    ) -> str:
+        """审计 DDNovelReader 作品包体积分布、按章一次性立绘膨胀率、孤儿图与近重复微差分图对。"""
+        try:
+            root = resolve_book_dir(book_dir, default_book_dir)
+            resolved_src = (
+                Path(source_dir).resolve()
+                if source_dir is not None and source_dir.strip()
+                else (resolve_reader_pack_dir(root) / "source")
+            )
+            res = audit_reader_pack(
+                resolved_src,
+                similarity_threshold=similarity_threshold,
+                max_pairs=max_pairs,
+            )
+            dumped = res.to_dict()
+            return _format_response(
+                {
+                    "ok": True,
+                    "tool": "novel_reader_audit_pack",
+                    **dumped,
+                    "summary": (
+                        f"🔍 作品包体积审计完成：{res.total_files} 个资产共 {res.total_bytes / (1024 * 1024):.2f} MB，"
+                        f"转 WebP 预计 {res.estimated_webp_bytes / (1024 * 1024):.2f} MB（可省 {res.estimated_webp_saved_pct}%），"
+                        f"近重复图对 {len(res.similar_pairs)} 对，孤儿资产 {len(res.unused_assets)} 个"
+                    ),
+                }
+            )
+        except (FileNotFoundError, KeyError, ValueError, ValidationError, RuntimeError) as exc:
+            return _format_error(exc, tool_name="novel_reader_audit_pack")
+
+    @mcp.tool(name="novel_reader_optimize_pack")
+    async def novel_reader_optimize_pack(
+        source_dir: str | None = None,
+        to_webp: bool = True,
+        webp_quality: int = 86,
+        max_cg_width: int = 1920,
+        max_sprite_height: int = 1600,
+        max_portrait_size: int = 256,
+        prune_unused: bool = False,
+        deduplicate_below_pct: float | None = None,
+        dry_run: bool = False,
+        pack_output: str | None = None,
+        strict_validate: bool = True,
+        reader_dir: str | None = None,
+        book_dir: str | None = None,
+    ) -> str:
+        """对 DDNovelReader 作品包执行 WebP 压缩转码、分辨率规范化、孤儿清理与近重复微差分合并（不改原图真源）。"""
+        try:
+            root = resolve_book_dir(book_dir, default_book_dir)
+            resolved_src = (
+                Path(source_dir).resolve()
+                if source_dir is not None and source_dir.strip()
+                else (resolve_reader_pack_dir(root) / "source")
+            )
+            res = optimize_reader_pack(
+                resolved_src,
+                to_webp=to_webp,
+                webp_quality=webp_quality,
+                max_cg_width=max_cg_width,
+                max_sprite_height=max_sprite_height,
+                max_portrait_size=max_portrait_size,
+                prune_unused=prune_unused,
+                deduplicate_below_pct=deduplicate_below_pct,
+                dry_run=dry_run,
+                strict_validate=strict_validate,
+                pack_output=Path(pack_output).resolve() if pack_output and pack_output.strip() else None,
+                reader_dir=reader_dir,
+            )
+            dumped = res.to_dict()
+            return _format_response(
+                {
+                    "ok": True,
+                    "tool": "novel_reader_optimize_pack",
+                    **dumped,
+                    "summary": (
+                        f"🗜️ 作品包优化{'预演' if res.dry_run else '完成'}："
+                        f"{res.before_bytes / (1024 * 1024):.2f} MB -> {res.after_bytes / (1024 * 1024):.2f} MB"
+                        f"（节省 {res.saved_pct}%），WebP 转码 {len(res.converted_to_webp)} 张，"
+                        f"合并近重复 {len(res.merged_duplicates)} 张"
+                    ),
+                }
+            )
+        except (FileNotFoundError, KeyError, ValueError, ValidationError, RuntimeError) as exc:
+            return _format_error(exc, tool_name="novel_reader_optimize_pack")
 
     return mcp
 

@@ -27,6 +27,8 @@ allowed-tools:
   - novel_reader_export
   - novel_reader_validate_pack
   - novel_reader_archive_asset
+  - novel_reader_audit_pack
+  - novel_reader_optimize_pack
   - novel_list_settings
   - novel_inspect_entity
   - novel_search
@@ -69,12 +71,16 @@ metadata:
     - "ddnovel reader validate"
     - "ddnovel reader pack"
     - "ddnovel reader archive"
+    - "ddnovel reader audit"
+    - "ddnovel reader optimize"
     - "ddnovel host sync"
   mcp_tools:
     - novel_reader_plan_chapter
     - novel_reader_export
     - novel_reader_validate_pack
     - novel_reader_archive_asset
+    - novel_reader_audit_pack
+    - novel_reader_optimize_pack
     - novel_list_settings
     - novel_inspect_entity
     - novel_search
@@ -138,6 +144,27 @@ metadata:
 
 ---
 
+## 1.6 视觉资产复用、肉眼显著差异与体积管控铁律（严防无效差分膨胀）
+
+DDNovelReader 的 `.ddbook` 容器采用 **ZIP Store（Method 0 无压缩）**，每一张冗余 PNG 都会 1:1 计入最终安装包体积。设计伴读演出时**严禁为追求表面数量而生产“找茬级微差分”或按章重复造轮子**，必须严格遵守以下五条管控红线：
+
+1. **禁止按章生产一次性立绘（禁止 `char_XXXX_chNN_*` 模式）**：
+   - 先盘点该角色在 `04_创作/插画/角色立绘/` 与 `source/assets/sprites/` 已沉淀的标准表情/姿态库，**直接跨章复用已有立绘**；
+   - 仅当现有立绘库无法表达剧情所需的**重大情绪、显著换装或全新核心姿态**时才补画；单章单核心角色新增立绘建议 `≤ 2` 张（全书常服通用表情库累计控制在 4～8 张，如 `neutral / smile / blush / tease / tender / alert / angry / sad`），次要/单章龙套 NPC **最多 1 张立绘**（严禁为龙套画多表情或动作差分）。
+2. **肉眼一眼可辨原则（严禁像素差异 `< 3%` 的“找茬级微差分”）**：
+   - **禁止**仅为了换眼神微倾、微眨眼、手指轻抬 1 厘米、手里多一个茶杯/纸片、微调冷暖明暗而单独出图；
+   - 此类微弱节奏与临场压迫感，必须优先通过阅读器原生舞台能力表达：**`camera` 推拉缩放（`zoom` / `ken_burns_in` / `pan`）、`shake` 轻微震动、对白追光压暗（`focus_speaker_id`）、`paper_tint` 色温切换与 `weather_fx`**。
+3. **CG 宁缺毋滥与差分克制**：
+   - 单章精选 **2～4 张**真正有收藏价值的高表现力 CG（覆盖魅力特写 / 情感瞬间 / 主角贴贴 / 剧情高潮）；
+   - **CG 表情/光影差分每章最多仅限 1 组核心 CG**，且仅追加 **1～2 张肉眼立辨的大反差差分**（如正脸惊愕 vs 掩面含泪/害羞贴近），严禁给每张 CG 都配 `a/b/c` 几乎看不出差别的微表情连拍。
+4. **场景背景按地点真源 ID 跨章复用**：
+   - 同一地点（如指挥部、街巷、宿舍、车站）优先按 `loc_XXXX` 命名跨章复用同一张背景图，**严禁每章重画 `ch_XXXX_*` 同构图微调背景**；仅在昼夜交替、极端天气或战损破坏等视觉剧变时建独立变体。
+5. **WebP 轻量交付与打包前审计**：
+   - 项目真源 `04_创作/插画/` 可保留高清原图，但交付给 DDNovelReader 的 `source/assets/` 与 `.ddbook`（ZIP Store 无压缩）**强烈建议统一转为 WebP**（原生支持 RGBA 透明通道，质量 `85~88`，体积可直降 **80%~90%**），且立绘高度控制在 `≤ 1600px`、CG/背景宽度 `≤ 1920px`、头像 `256×256`；
+   - 打包前务必执行 **`novel_reader_audit_pack`**（或 `ddnovel reader audit`）检查近重复率与单章一次性资源占比，并按需运行 **`novel_reader_optimize_pack`**（或 `ddnovel reader optimize --dedup-threshold 2.0 --prune-unused --pack`）自动瘦身与合并重复差分。
+
+---
+
 ## 2. 模式 A · 生成当前全部作品包（全书适配标准流程）
 
 当作者要求「导出当前全部章节给 DDNovelReader」「打包整本 `.ddbook`」或「生成追更 `.ddpatch`」时：
@@ -186,20 +213,20 @@ metadata:
 
 1. **角色立绘体系：多装扮 × 动作差分 × 细腻表情差分（`assets/sprites/`）**：
    - **不同装扮（`outfits[]`）**：凡本章出现换装、场合变化或状态变化（如常服 `default`、礼服/晚装 `formal`、居家/睡衣 `homewear`、制服/校服 `uniform`、作战服/劲装 `combat`、雨衣/斗篷 `cloak`、战损微乱 `damaged`），必须拆分为独立服装组写入 `gallery/index.json` 的 `outfits[]`，让读者在鉴赏室与百科中收集并自由切换换装；
-   - **细腻表情差分（`expressions`）**：每名核心出场角色在本章**推荐规划 3～6 个表情差分**（如 `neutral` 常态、`smile` 温柔浅笑、`blush` 脸红娇羞、`tease` 狡黠调皮、`tender` 温柔含情、`surprise` 惊愕、`alert` 警觉、`angry` 嗔怒冷冽、`sad` 委屈低落、`determined` 坚定），配合对白 Soft Cue 实时切换，杜绝整章一张扑克脸；
-   - **动作/姿态差分（`pose` 变体立绘）**：在角色倾身靠近（`lean_close`）、持物/执伞（`hold_item`）、回眸转身（`turn_back`）、坐姿休憩（`sit_relax`）或备战持刃（`combat_stance`）等高表现力段落，主动提案 **1～3 张动作差分立绘**，显著提升 2.5D 舞台生动度；
+   - **细腻表情差分（`expressions`）**：每名核心出场角色在本章**优先跨章复用已有表情库（全书常服通用库累计 4～8 个即可，单章仅补充确有显著情绪反差的缺失项 ≤ 2 个）**（如 `neutral` 常态、`smile` 温柔浅笑、`blush` 脸红娇羞、`tease` 狡黠调皮、`tender` 温柔含情、`surprise` 惊愕、`alert` 警觉、`angry` 嗔怒冷冽、`sad` 委屈低落、`determined` 坚定），配合对白 Soft Cue 实时切换；**次要/单章 NPC 最多 1 张常态立绘**；
+   - **动作/姿态差分（`pose` 变体立绘）**：仅在角色出现显著构图/剪影变化（如倾身靠近 `lean_close`、坐姿休憩 `sit_relax`、备战持刃 `combat_stance`、回眸转身 `turn_back`）且可跨章复用时，提案 **0～1 张大反差动作差分立绘**，严禁仅因“换个小道具/抬手微调”单独生图；
    - **DDNovelReader 立绘铁律规格**：**透明底 PNG/WebP（建议 `1024×1600` 或 `1200×2000`）、角色脚部贴近画布底边 `(0.5, 1.0)`、同角色同装扮的所有表情差分必须保持完全一致的画布尺寸与站位基准**；制作差分或换装时，交由 `dd-character-illustrator` 并**务必传入已有基础立绘作为参考图**锁定脸型、瞳色与发型结构。
 2. **说话人微徽章与百科档案头像（`assets/portraits/`）**：
    - 每位发言/入百科角色 1 张 `256×256`（`1:1` 方形）头像（可从立绘头部精裁或重绘），并支持随重大换装/阶段升级在 `codex.snapshots[]` 中更换不同时期的 `portrait_asset`。
 3. **场景背景图与昼夜/氛围变体（`assets/bg/`）**：
    - 列出本章经历的每个独立场景地点与时间/天气变体（如黄昏、雨夜、烛火室内、破晓），推荐 `1920×1080`（16:9）或 `1080×1920`（9:16），标注防裁切 `focal_point`（默认 `[0.5, 0.35]`）、`weather_fx` 与 `gallery.scenes[].variants[]` 变体关系。
-4. **高魅力多维度典藏 CG 与 CG 差分（`assets/cgs/`，单章推荐提案 3～6 张）**：
+4. **高魅力多维度典藏 CG 与 CG 差分（`assets/cgs/`，单章精选 2～4 张，宁缺毋滥）**：
    - **严禁只挑远景大场面或打斗图**！必须主动覆盖以下 **四大高收藏价值 CG 维度**，配合 `mode: "cg_showcase"` + `break_frame: true` + `standalone_page` 破框演出：
      - **`[角色魅力特写]`**：展现核心角色高光颜值、清亮眼眸、飘逸发丝、柔润肌肤光影、优雅身材与修长腿部线条的魅力特写（如窗边逆光回眸、换装惊艳亮相、轻拢发丝、坐姿伸展长腿、微仰视角等）；
      - **`[情感瞬间]`**：捕捉角色眼神交汇、心防松动、脸红羞怯、含泪浅笑、克制悸动、温柔慰藉等情绪爆发特写；
      - **`[主角贴贴]`**：聚焦主角与核心角色之间的高甜/高羁绊亲密互动名场面（靠肩依偎、牵手/十指相扣、近距离耳语、替对方拂去发丝或水珠、共伞贴近、环抱护在身侧等，画面唯美高级、富有心动张力）；
      - **`[剧情高潮]`**：重大揭示、冲突爆发、奇观降临等破框震撼大场面；
-   - **CG 表情/光影差分（Galgame 级连续演出）**：对核心的 `[主角贴贴]` 或 `[情感瞬间]` / `[角色魅力特写]` CG，可额外提案 **2～3 张同构图微表情差分**（如「初触微愣 → 脸红垂眸 → 柔笑依偎」），在连续数句台词间通过 `stage_patch.cg` + `transition: "crossfade"` 无缝切换，并为每张差分分配全局唯一 `unlock_gallery_id`；
+   - **CG 表情/光影差分（Galgame 级连续演出，每章最多 1 组）**：仅对全章最核心的 1 张 `[主角贴贴]` 或 `[情感瞬间]` CG，可额外提案 **1～2 张肉眼立辨的明显表情/氛围反差差分**（严禁仅微调眼神或嘴角的找茬级连拍），在连续台词间通过 `stage_patch.cg` + `transition: "crossfade"` 切换，并为每张差分分配全局唯一 `unlock_gallery_id`；
    - 注明已有 CG 与缺失项，缺失项交由 `dd-scene-cg-illustrator` 绘制并传入出场角色的已有立绘作参考图锁脸。
 5. **基础门面与可选高阶资源**：
    - 若作品包尚无 `assets/cover.png`（`900×1200` 3:4）与 `assets/banner.png`（`1600×900` 16:9）一并提醒；
@@ -214,8 +241,8 @@ metadata:
 - **防剧透百科锚点规划**：本章首次解锁哪些实体/关系快照，在哪个具体 `block_id` 点亮正文微光 `entity_refs`。
 
 随后**必须向作者发起确认**（优先使用 `ask_question`），让作者选择制作档位与处理方式：
-- **旗舰精装档（推荐，效果最佳）**：按清单补齐多装扮 + 3～6 个表情/动作差分 + 3～6 张多维度 CG（含魅力特写 / 情感瞬间 / 主角贴贴，及重点 CG 差分），全部先归档至 `04_创作/插画/` 再入包；
-- **标准伴读档**：精选核心角色 2～3 个表情差分 + 2～3 张最心动 CG 与主场景背景绘制入包，其余暂用占位图；
+- **旗舰精装档（推荐，效果最佳）**：按清单复用已有通用立绘库 + 仅补画有显著反差的新表情/姿态/换装 + 精选 2～4 张多维度 CG（含魅力特写 / 情感瞬间 / 主角贴贴，仅最核心 1 组配高反差差分），全部先归档至 `04_创作/插画/` 再转轻量 WebP 入包；
+- **标准伴读档**：精选核心角色 1～2 个缺失表情差分 + 2 张最心动 CG 与主场景背景绘制入包，其余复用已有立绘或暂用占位图；
 - **快速占位预演档**：先用 `ddbook_generate_placeholder_assets` 跑通本章脚本、分页与 2.5D 舞台节奏，确认演出后再分批补真图；
 - **自定义勾选/微调**：由作者指定要画哪些立绘差分、换装与 CG 编号，或补充特定贴贴/特写创意。
 
@@ -254,5 +281,7 @@ metadata:
 | **占位图与缺口补齐** | `novel_reader_export(..., generate_placeholders=True)` | `ddbook_generate_placeholder_assets` | 生成轻量合法透明立绘/场景 PNG 占位图，不阻塞预演与校验 |
 | **真机舞台与防剧透预演** | — | `ddbook_preview_stage` / `ddbook_preview_codex` | 实际运行阅读器 `StageSnapshotReducer` 与水位线遮蔽检查 |
 | **严格校验与 `.ddbook`/`.ddpatch` 打包** | `novel_reader_validate_pack` / `ddnovel reader validate` / `ddnovel reader pack` | `ddbook_validate_target` / `ddbook_pack_book` / `ddbook_build_patch` | 确保 `errors=0, warnings=0`，输出无压缩 ZIP Store 归档 |
+| **作品包体积审计与冗余排查** | `novel_reader_audit_pack` / `ddnovel reader audit` | — | 统计分类体积、按章一次性立绘、孤儿图与近重复差分图对 |
+| **WebP 转码与近重复差分合并** | `novel_reader_optimize_pack` / `ddnovel reader optimize` | — | 将源目录真实资产转轻量 WebP、规格缩图并安全合并微差分 |
 | **过程图片与媒体资产项目内归档** | `novel_reader_archive_asset` / `ddnovel reader archive [--sync-from-source]` | — | 将立绘/头像/背景/CG/封面横幅归档至 `04_创作/插画/` 并维护 `资产清单.yaml` |
 | **为宿主同步双 MCP 配置** | `ddnovel host install <host> --reader-dir <path>` / `ddnovel host sync --reader-dir <path>` | — | 一并写入 `ddnovel` 与 `ddnovel-reader` MCP 服务配置 |

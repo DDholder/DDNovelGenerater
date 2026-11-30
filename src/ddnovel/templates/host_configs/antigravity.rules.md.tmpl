@@ -34,3 +34,4 @@
    - 生成适配 **DDNovelReader**（`.ddbook` / `.ddpatch` Protocol v1.0）的作品包时激活 `dd-reader-packager` 技能，协同 `ddnovel` MCP（`novel_reader_plan_chapter` / `novel_reader_export` / `novel_reader_validate_pack` / `novel_reader_archive_asset`）与 `ddnovel-reader` MCP（`ddbook_*`）输出至 `04_创作/阅读器作品包/`。
    - **全书导出**支持一键编译当前全部章节、防剧透时空百科与已有插画并封装严格校验通过的 `.ddbook` / `.ddpatch`；**单章设计**必须先分析并向作者呈报《单章伴读演出与视觉资源需求清单》（角色立绘/差分、微徽章头像、场景背景、典藏剧情 CG 及已有/缺失状态），待作者确认补图或占位图方案后再精修落盘与预演校验。
    - **过程资产强制归档项目底下**：创作或伴读设计过程中产生的所有图片与媒体资产（立绘/差分、角色头像、场景背景、剧情 CG、封面横幅、动态素材等），**必须立即通过 `novel_reader_archive_asset`（或 `ddnovel reader archive`）归档在当前小说项目的 `04_创作/插画/` 对应分类子目录下并登记 `资产清单.yaml`**，严禁仅留在临时目录、宿主缓存目录或只孤立存放于构建输出目录 `source/assets/` 中。
+   - **资产复用与体积控制铁律**：优先跨章复用标准立绘表情库与地点背景图，严禁按章制造一次性立绘（`_chNN_`）或肉眼几乎无差异的“找茬级微差分”（`< 3%` 差异改用镜头推拉/追光/特效）；打包前使用 `novel_reader_audit_pack` 审计冗余并通过 `novel_reader_optimize_pack`（或 `ddnovel reader optimize`）统一转为轻量 WebP。

@@ -18,8 +18,10 @@ from ddnovel.core.reader_export import (
     ReaderExporter,
     _encode_png_rgba,
     _generate_placeholder_png,
+    audit_reader_pack,
     discover_reader_dir,
     is_placeholder_png,
+    optimize_reader_pack,
     validate_reader_target,
 )
 from ddnovel.mcp_server import create_server
@@ -548,3 +550,186 @@ def test_plan_chapter_proposes_rich_poses_outfits_expressions_and_appeal_cgs(
     assert arch.archive_rel_path == "04_创作/插画/角色立绘/char_lin-林岚/char_lin-林岚_礼服_lean_close_blush.png"
     assert arch.reader_asset_path == "assets/sprites/char_lin_formal_lean_close_blush.png"
     assert arch.pose == "lean_close"
+
+
+def test_audit_and_optimize_reader_pack_webp_dedup_and_strict_validate(tmp_path: Path) -> None:
+    """审计与优化：验证孤儿图清理、近重复微差分合并、WebP 透明转码及严格协议校验。"""
+    from PIL import Image, ImageDraw
+
+    book_dir = _create_rich_novel_book(tmp_path)
+    exporter = ReaderExporter(book_dir)
+    exp = exporter.export_book(pack_ddbook=False, generate_placeholders=True, strict_validate=True)
+    source_dir = Path(exp.source_dir)
+
+    # 1. 构造真实高分辨率 RGBA 透明立绘与 RGB 剧情 CG（含一张几乎相同的微差分 CG + 一张孤儿图）
+    sprite_path = source_dir / "assets" / "sprites" / "char_lin_default_neutral.png"
+    sp_img = Image.new("RGBA", (1024, 1600), (0, 0, 0, 0))
+    draw_sp = ImageDraw.Draw(sp_img)
+    for y in range(200, 1600):
+        c = int(80 + (y / 1600) * 140)
+        draw_sp.rectangle([300, y, 724, y + 1], fill=(c, 160, 220, 255))
+    sp_img.save(sprite_path, format="PNG")
+
+    cg1_path = source_dir / "assets" / "cgs" / "cg_ch_0001_01.png"
+    noise = Image.effect_noise((2400, 1350), 28).convert("RGB")
+    base_cg = Image.new("RGB", (2400, 1350), (45, 75, 135))
+    cg_img = Image.blend(base_cg, noise, 0.35)
+    cg_img.save(cg1_path, format="PNG")
+
+    cg1b_path = source_dir / "assets" / "cgs" / "cg_ch_0001_01b.png"
+    cg1b_img = cg_img.copy()
+    ImageDraw.Draw(cg1b_img).rectangle([100, 100, 120, 120], fill=(240, 200, 180))
+    cg1b_img.save(cg1b_path, format="PNG")
+
+    # 在 ch_0001.json 与 gallery/index.json 中引用 cg_ch_0001_01b，检验去重同步重写能力
+    ch1_path = source_dir / "chapters" / "ch_0001.json"
+    ch1_doc = json.loads(ch1_path.read_text(encoding="utf-8"))
+    ch1_doc["blocks"][0].setdefault("stage_patch", {})["cg"] = {
+        "asset": "assets/cgs/cg_ch_0001_01b.png",
+        "media_type": "image",
+        "transition": "crossfade",
+        "unlock_gallery_id": "cg_ch_0001_01b",
+    }
+    ch1_path.write_text(json.dumps(ch1_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    gal_path = source_dir / "gallery" / "index.json"
+    gal_doc = json.loads(gal_path.read_text(encoding="utf-8"))
+    gal_doc["cgs"].append(
+        {
+            "id": "cg_ch_0001_01b",
+            "title": "微调差分",
+            "description": "近重复差分测试",
+            "asset": "assets/cgs/cg_ch_0001_01b.png",
+            "thumbnail_asset": "assets/cgs/cg_ch_0001_01b.png",
+            "media_type": "image",
+            "chapter_id": "ch_0001",
+        }
+    )
+    gal_path.write_text(json.dumps(gal_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    orphan_path = source_dir / "assets" / "bg" / "orphan_unused.png"
+    Image.new("RGB", (640, 360), (20, 30, 40)).save(orphan_path, format="PNG")
+
+    # 2. 审计检查
+    audit = audit_reader_pack(source_dir, similarity_threshold=4.0)
+    assert any(u["asset"] == "assets/bg/orphan_unused.png" for u in audit.unused_assets)
+    assert any(
+        {p["asset_a"], p["asset_b"]} == {"assets/cgs/cg_ch_0001_01.png", "assets/cgs/cg_ch_0001_01b.png"}
+        and p["diff_pct"] < 2.0
+        for p in audit.similar_pairs
+    )
+    assert any(o["asset"] == "assets/cgs/cg_ch_0001_01.png" for o in audit.oversized_assets)
+    assert audit.estimated_webp_bytes < audit.total_bytes
+
+    # 3. dry_run 预演不改磁盘
+    dry_res = optimize_reader_pack(
+        source_dir,
+        to_webp=True,
+        prune_unused=True,
+        deduplicate_below_pct=2.0,
+        dry_run=True,
+    )
+    assert dry_res.dry_run is True
+    assert len(dry_res.pruned_unused) == 1
+    assert len(dry_res.merged_duplicates) == 1
+    assert len(dry_res.converted_to_webp) >= 2
+    assert orphan_path.is_file()
+    assert cg1b_path.is_file()
+
+    # 4. 正式执行优化并打包 .ddbook，验证 strict 校验 0 error 0 warning
+    out_ddbook = tmp_path / "optimized.ddbook"
+    opt_res = optimize_reader_pack(
+        source_dir,
+        to_webp=True,
+        webp_quality=85,
+        max_cg_width=1920,
+        prune_unused=True,
+        deduplicate_below_pct=2.0,
+        dry_run=False,
+        strict_validate=True,
+        pack_output=out_ddbook,
+    )
+    assert opt_res.after_bytes < opt_res.before_bytes
+    assert opt_res.saved_pct > 50.0
+    assert opt_res.validation is not None
+    assert opt_res.validation["ok"] is True, f"优化后校验失败: {opt_res.validation}"
+    assert opt_res.validation["errors"] == 0
+    assert opt_res.validation["warnings"] == 0
+    assert out_ddbook.is_file()
+
+    assert not orphan_path.exists()
+    assert not cg1b_path.exists()
+    sp_webp = source_dir / "assets" / "sprites" / "char_lin_default_neutral.webp"
+    cg_webp = source_dir / "assets" / "cgs" / "cg_ch_0001_01.webp"
+    assert sp_webp.is_file()
+    assert cg_webp.is_file()
+    with Image.open(sp_webp) as im_sp:
+        assert im_sp.mode == "RGBA"
+    with Image.open(cg_webp) as im_cg:
+        assert im_cg.size[0] == 1920
+
+    # 验证 gallery 中重复条目已清理且 ch_0001 已改指规范 CG 与 unlock_gallery_id
+    updated_gal = json.loads(gal_path.read_text(encoding="utf-8"))
+    assert len(updated_gal["cgs"]) == 1
+    assert updated_gal["cgs"][0]["asset"] == "assets/cgs/cg_ch_0001_01.webp"
+    updated_ch1 = json.loads(ch1_path.read_text(encoding="utf-8"))
+    assert updated_ch1["blocks"][0]["stage_patch"]["cg"]["asset"] == "assets/cgs/cg_ch_0001_01.webp"
+    assert updated_ch1["blocks"][0]["stage_patch"]["cg"]["unlock_gallery_id"] == "cg_ch_0001_01"
+
+
+def test_export_optimize_webp_and_planner_caps_and_cli_mcp_smoke(tmp_path: Path) -> None:
+    """验证 export(optimize_webp=True)、单章规划器 WebP 识别与次要角色控量、以及 CLI/MCP 审计优化接口。"""
+    from PIL import Image
+
+    book_dir = _create_rich_novel_book(tmp_path)
+    # 替换为真实非占位大图以便触发 WebP 转码
+    real_cg = book_dir / "04_创作" / "插画" / "场景CG" / "第01卷" / "第0001章_S01_星港闸门开启.png"
+    noise_cg = Image.effect_noise((1920, 1080), 25).convert("RGB")
+    im_cg = Image.blend(Image.new("RGB", (1920, 1080), (45, 70, 120)), noise_cg, 0.35)
+    im_cg.save(real_cg, format="PNG")
+
+    real_lin = book_dir / "04_创作" / "插画" / "角色立绘" / "char_lin-林岚" / "char_lin-林岚_立绘.png"
+    im_sp = Image.new("RGBA", (800, 1200), (0, 0, 0, 0))
+    body_tex = Image.blend(
+        Image.new("RGB", (400, 1100), (100, 200, 230)),
+        Image.effect_noise((400, 1100), 22).convert("RGB"),
+        0.3,
+    ).convert("RGBA")
+    im_sp.paste(body_tex, (200, 100))
+    im_sp.save(real_lin, format="PNG")
+
+    exporter = ReaderExporter(book_dir)
+    exp = exporter.export_book(pack_ddbook=True, optimize_webp=True, strict_validate=True)
+    assert exp.validation is not None and exp.validation["ok"] is True
+    source_dir = Path(exp.source_dir)
+    assert (source_dir / "assets" / "cgs" / "cg_ch_0001_01.webp").is_file()
+
+    # 单章规划器应将 source 中已转码的 .webp 识别为 ready
+    plan1 = exporter.plan_chapter_resources(1)
+    by_path = {r.asset_path: r for r in plan1.resources}
+    assert by_path["assets/cgs/cg_ch_0001_01.png"].status == "ready"
+
+    # CLI audit & optimize 冒烟
+    r_audit = runner.invoke(app, ["reader", "audit", "-d", str(book_dir), "--json"])
+    assert r_audit.exit_code == 0, r_audit.output
+    audit_payload = json.loads(r_audit.output)
+    assert audit_payload["total_files"] >= 3
+
+    r_opt = runner.invoke(app, ["reader", "optimize", "-d", str(book_dir), "--dry-run", "--json"])
+    assert r_opt.exit_code == 0, r_opt.output
+    assert json.loads(r_opt.output)["dry_run"] is True
+
+    # MCP audit & optimize 冒烟
+    async def _run_mcp_audit_opt() -> None:
+        server = create_server(book_dir=book_dir)
+        res_a = await server.call_tool("novel_reader_audit_pack", {})
+        p_a = json.loads(res_a.content[0].text)
+        assert p_a["ok"] is True
+        assert p_a["total_files"] >= 3
+
+        res_o = await server.call_tool("novel_reader_optimize_pack", {"dry_run": True})
+        p_o = json.loads(res_o.content[0].text)
+        assert p_o["ok"] is True
+        assert p_o["dry_run"] is True
+
+    asyncio.run(_run_mcp_audit_opt())

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -25,6 +26,7 @@ import sys
 import tempfile
 import zipfile
 import zlib
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -422,6 +424,50 @@ class ReaderExportResult:
     ready_resources: list[dict[str, Any]]
     validation: dict[str, Any] | None
     reader_tool_used: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class ReaderPackAuditResult:
+    """DDNovelReader 作品包体积、跨章复用率与冗余微差分审计报告。"""
+
+    source_dir: str
+    total_files: int
+    total_bytes: int
+    by_category: dict[str, dict[str, int]]
+    by_extension: dict[str, dict[str, int]]
+    estimated_webp_bytes: int
+    estimated_webp_saved_pct: float
+    unused_assets: list[dict[str, Any]]
+    single_chapter_sprites: list[dict[str, Any]]
+    single_chapter_bgs: list[dict[str, Any]]
+    character_sprite_stats: list[dict[str, Any]]
+    oversized_assets: list[dict[str, Any]]
+    similar_pairs: list[dict[str, Any]]
+    summary_markdown: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class ReaderPackOptimizeResult:
+    """DDNovelReader 作品包 WebP 轻量转码、孤儿图清理与近重复差分合并结果。"""
+
+    source_dir: str
+    dry_run: bool
+    before_bytes: int
+    after_bytes: int
+    saved_bytes: int
+    saved_pct: float
+    converted_to_webp: list[dict[str, Any]]
+    pruned_unused: list[dict[str, Any]]
+    merged_duplicates: list[dict[str, Any]]
+    rewritten_json_files: list[str]
+    validation: dict[str, Any] | None
+    packed_path: str | None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -1000,6 +1046,769 @@ def build_reader_patch(
             f"补丁产物 .ddpatch 回读校验失败 (errors={post.errors}, warnings={post.warnings})"
         )
     return out_path, post
+
+
+# ---------------------------------------------------------------------------
+# 4.5 作品包体积审计、近重复差分检测与 WebP 压缩优化
+# ---------------------------------------------------------------------------
+
+_CHAPTER_IN_STEM_RE: Final[re.Pattern[str]] = re.compile(r"(?:^|_)ch0*\d+(?:_|$)", re.IGNORECASE)
+_DIFF_SUFFIX_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?:_[a-z]|_refocus|_answer|_closed|_triple|_sync|_wrist|_brow_press|_read_log|_clean|_v\d+)$",
+    re.IGNORECASE,
+)
+
+
+def _require_pillow() -> Any:
+    try:
+        from PIL import Image
+    except ImportError as exc:
+        raise RuntimeError(
+            "需要安装 Pillow (>=10.0) 才能执行阅读器资产审计与 WebP 压缩优化；请运行 `uv sync`。"
+        ) from exc
+    return Image
+
+
+def _image_thumb_bytes(path: Path, size: int = 32) -> bytes:
+    Image = _require_pillow()
+    with Image.open(path) as im:
+        resized = im.convert("RGBA").resize((size, size), Image.Resampling.BILINEAR)
+        return resized.tobytes()
+
+
+def _thumb_diff_pct(a: bytes, b: bytes) -> float:
+    if not a or len(a) != len(b):
+        return 100.0
+    total = sum(abs(x - y) for x, y in zip(a, b, strict=True))
+    return total / (len(a) * 255.0) * 100.0
+
+
+def _asset_category_from_rel(rel_posix: str) -> str:
+    low = rel_posix.lower()
+    if low.startswith("assets/sprites/"):
+        return "sprites"
+    if low.startswith("assets/bg/"):
+        return "bg"
+    if low.startswith("assets/cgs/"):
+        return "cgs"
+    if low.startswith("assets/portraits/"):
+        return "portraits"
+    if low.startswith("assets/videos/"):
+        return "videos"
+    if low.startswith("assets/rigs/"):
+        return "rigs"
+    return "root"
+
+
+def _sprite_group_key(stem: str) -> str:
+    parts = stem.split("_")
+    if len(parts) >= 2 and parts[0] == "char":
+        return f"{parts[0]}_{parts[1]}"
+    if len(parts) >= 3 and parts[0] == "npc" and parts[1].lower().startswith("ch"):
+        return "_".join(parts[:3])
+    if len(parts) >= 2:
+        return "_".join(parts[:2])
+    return stem
+
+
+def _cg_group_key(stem: str) -> str:
+    m = re.match(r"^(cg_ch_0*\d+|ch_?0*\d+)", stem, re.IGNORECASE)
+    return m.group(1).lower() if m else "other"
+
+
+def _iter_pack_json_files(source_dir: Path) -> list[Path]:
+    files: list[Path] = []
+    for rel in ("manifest.json", "gallery/index.json", "codex/entities.json"):
+        p = source_dir / rel
+        if p.is_file():
+            files.append(p)
+    chapters_dir = source_dir / "chapters"
+    if chapters_dir.is_dir():
+        files.extend(sorted(p for p in chapters_dir.glob("*.json") if p.is_file()))
+    return files
+
+
+def _collect_asset_chapter_refs(
+    source_dir: Path,
+    asset_rels: Sequence[str],
+) -> tuple[set[str], dict[str, set[str]]]:
+    """统计所有协议 JSON 对资产的引用及各资产出现的章节文件集合。"""
+    rel_set = set(asset_rels)
+    all_refs: set[str] = set()
+    ch_refs: dict[str, set[str]] = defaultdict(set)
+
+    def _scan_obj(obj: Any, *, ch_name: str | None) -> None:
+        if isinstance(obj, str):
+            if obj in rel_set:
+                all_refs.add(obj)
+                if ch_name is not None:
+                    ch_refs[obj].add(ch_name)
+        elif isinstance(obj, list):
+            for item in obj:
+                _scan_obj(item, ch_name=ch_name)
+        elif isinstance(obj, dict):
+            for val in obj.values():
+                _scan_obj(val, ch_name=ch_name)
+
+    for jpath in _iter_pack_json_files(source_dir):
+        try:
+            data = json.loads(jpath.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        is_chapter = jpath.parent.name == "chapters"
+        _scan_obj(data, ch_name=jpath.name if is_chapter else None)
+
+    return all_refs, ch_refs
+
+
+def _rewrite_pack_json(
+    obj: Any,
+    *,
+    asset_remap: Mapping[str, str],
+    ugid_remap: Mapping[str, str],
+    parent_key: str | None = None,
+) -> tuple[Any, int]:
+    """按键语义精确重写协议 JSON 中的资产路径与 unlock_gallery_id。"""
+    changes = 0
+    if isinstance(obj, str):
+        if obj in asset_remap:
+            return asset_remap[obj], 1
+        if parent_key == "unlock_gallery_id" and obj in ugid_remap:
+            return ugid_remap[obj], 1
+        return obj, 0
+    if isinstance(obj, list):
+        new_list: list[Any] = []
+        for item in obj:
+            updated, c = _rewrite_pack_json(
+                item,
+                asset_remap=asset_remap,
+                ugid_remap=ugid_remap,
+                parent_key=parent_key,
+            )
+            changes += c
+            new_list.append(updated)
+        return new_list, changes
+    if isinstance(obj, dict):
+        new_dict: dict[str, Any] = {}
+        for k, v in obj.items():
+            updated, c = _rewrite_pack_json(
+                v,
+                asset_remap=asset_remap,
+                ugid_remap=ugid_remap,
+                parent_key=k,
+            )
+            changes += c
+            new_dict[k] = updated
+        return new_dict, changes
+    return obj, 0
+
+
+def audit_reader_pack(
+    source_dir: Path | str,
+    *,
+    similarity_threshold: float = 4.0,
+    max_pairs: int = 50,
+) -> ReaderPackAuditResult:
+    """审计 DDNovelReader 作品包 `source/` 的资产体积、跨章复用率、分辨率规格与近重复微差分。"""
+    src = Path(source_dir).resolve()
+    assets_dir = src / "assets"
+    if not src.is_dir() or not assets_dir.is_dir():
+        raise FileNotFoundError(f"作品包源目录或 assets 目录不存在: {src}")
+
+    Image = _require_pillow()
+    asset_paths = sorted(
+        p for p in assets_dir.rglob("*") if p.is_file() and p.name not in _IGNORED_PACK_NAMES
+    )
+    rel_map: dict[str, Path] = {p.relative_to(src).as_posix(): p for p in asset_paths}
+    all_refs, ch_refs = _collect_asset_chapter_refs(src, list(rel_map.keys()))
+
+    by_category: dict[str, dict[str, int]] = defaultdict(lambda: {"files": 0, "bytes": 0})
+    by_extension: dict[str, dict[str, int]] = defaultdict(lambda: {"files": 0, "bytes": 0})
+    total_bytes = 0
+    estimated_webp_bytes = 0
+
+    thumbs: dict[str, bytes] = {}
+    oversized_assets: list[dict[str, Any]] = []
+    single_chapter_sprites: list[dict[str, Any]] = []
+    single_chapter_bgs: list[dict[str, Any]] = []
+    unused_assets: list[dict[str, Any]] = []
+
+    char_sprite_counts: dict[str, dict[str, Any]] = defaultdict(
+        lambda: {"total": 0, "bytes": 0, "chapter_scoped": 0, "single_chapter": 0}
+    )
+
+    for rel, full in rel_map.items():
+        sz = full.stat().st_size
+        total_bytes += sz
+        cat = _asset_category_from_rel(rel)
+        ext = full.suffix.lower() or "(none)"
+        by_category[cat]["files"] += 1
+        by_category[cat]["bytes"] += sz
+        by_extension[ext]["files"] += 1
+        by_extension[ext]["bytes"] += sz
+
+        if rel not in all_refs:
+            unused_assets.append({"asset": rel, "bytes": sz, "category": cat})
+
+        ch_count = len(ch_refs.get(rel, set()))
+        if cat == "sprites":
+            gkey = _sprite_group_key(full.stem)
+            st = char_sprite_counts[gkey]
+            st["total"] += 1
+            st["bytes"] += sz
+            if _CHAPTER_IN_STEM_RE.search(full.stem):
+                st["chapter_scoped"] += 1
+            if ch_count <= 1:
+                st["single_chapter"] += 1
+                single_chapter_sprites.append({"asset": rel, "bytes": sz, "chapters": ch_count})
+        elif cat == "bg" and ch_count <= 1:
+            single_chapter_bgs.append({"asset": rel, "bytes": sz, "chapters": ch_count})
+
+        if ext in {".png", ".webp", ".jpg", ".jpeg"} and not is_placeholder_png(full):
+            if ext == ".webp":
+                estimated_webp_bytes += sz
+            else:
+                estimated_webp_bytes += max(1024, int(sz * 0.13))
+            try:
+                with Image.open(full) as im:
+                    w, h = im.size
+                    thumbs[rel] = im.convert("RGBA").resize((32, 32), Image.Resampling.BILINEAR).tobytes()
+                oversize_reason: list[str] = []
+                if cat == "portraits" and max(w, h) > 256:
+                    oversize_reason.append(f"头像尺寸 {w}x{h} > 256px")
+                elif cat == "sprites" and h > 1600:
+                    oversize_reason.append(f"立绘高度 {w}x{h} > 1600px")
+                elif cat in {"bg", "cgs"} and w > 1920:
+                    oversize_reason.append(f"宽屏尺寸 {w}x{h} > 1920px")
+                if ext == ".png" and sz > 500 * 1024:
+                    oversize_reason.append(f"未压缩 PNG 体积 {sz / 1024:.0f} KB > 500 KB")
+                if oversize_reason:
+                    oversized_assets.append(
+                        {
+                            "asset": rel,
+                            "bytes": sz,
+                            "dimensions": f"{w}x{h}",
+                            "reasons": oversize_reason,
+                        }
+                    )
+            except Exception:
+                pass
+        else:
+            estimated_webp_bytes += sz
+
+    # 按同组聚类检测近重复图片对（避免全库 O(N^2) 跨角色误比对）
+    groups: dict[str, list[str]] = defaultdict(list)
+    for rel in thumbs:
+        cat = _asset_category_from_rel(rel)
+        stem = Path(rel).stem
+        if cat == "sprites":
+            groups[f"sprite:{_sprite_group_key(stem)}"].append(rel)
+        elif cat == "cgs":
+            groups[f"cg:{_cg_group_key(stem)}"].append(rel)
+        elif cat == "bg":
+            groups["bg:all"].append(rel)
+
+    similar_pairs: list[dict[str, Any]] = []
+    for gname, members in groups.items():
+        if len(members) < 2:
+            continue
+        for i in range(len(members)):
+            a_rel = members[i]
+            ta = thumbs[a_rel]
+            for j in range(i + 1, len(members)):
+                b_rel = members[j]
+                diff = _thumb_diff_pct(ta, thumbs[b_rel])
+                if diff <= similarity_threshold:
+                    similar_pairs.append(
+                        {
+                            "group": gname,
+                            "asset_a": a_rel,
+                            "asset_b": b_rel,
+                            "diff_pct": round(diff, 2),
+                            "bytes_a": rel_map[a_rel].stat().st_size,
+                            "bytes_b": rel_map[b_rel].stat().st_size,
+                        }
+                    )
+
+    similar_pairs.sort(key=lambda item: (item["diff_pct"], -(item["bytes_a"] + item["bytes_b"])))
+    similar_pairs_trimmed = similar_pairs[:max_pairs]
+
+    char_stats_sorted = [
+        {"character_group": k, **v}
+        for k, v in sorted(
+            char_sprite_counts.items(),
+            key=lambda kv: (-kv[1]["total"], -kv[1]["bytes"]),
+        )
+    ]
+
+    est_saved_pct = (
+        round((1.0 - estimated_webp_bytes / total_bytes) * 100.0, 1) if total_bytes > 0 else 0.0
+    )
+
+    lines = [
+        "# DDNovelReader 作品包体积与资产审计报告",
+        "",
+        f"- **源目录**: `{src.as_posix()}`",
+        f"- **总资产数**: {len(rel_map)} 个，总大小 **{total_bytes / (1024 * 1024):.2f} MB**",
+        f"- **转为 WebP 预计体积**: 约 **{estimated_webp_bytes / (1024 * 1024):.2f} MB**（可节省约 **{est_saved_pct}%**）",
+        f"- **未引用孤儿资产**: {len(unused_assets)} 个 | **近重复微差分对 (<= {similarity_threshold:.1f}%)**: {len(similar_pairs)} 对",
+        f"- **单章一次性立绘**: {len(single_chapter_sprites)} / {by_category['sprites']['files']} 张 | **单章背景**: {len(single_chapter_bgs)} / {by_category['bg']['files']} 张",
+        "",
+        "## 分类体积统计",
+        "",
+        "| 分类 | 文件数 | 体积 (MB) |",
+        "| :--- | ---: | ---: |",
+    ]
+    for cat in sorted(by_category):
+        info = by_category[cat]
+        lines.append(f"| `{cat}` | {info['files']} | {info['bytes'] / (1024 * 1024):.2f} |")
+
+    if char_stats_sorted:
+        lines.extend(
+            [
+                "",
+                "## 立绘数量 Top 角色（检查按章一次性立绘膨胀）",
+                "",
+                "| 角色组 | 立绘总数 | 按章命名(`_chNN_`) | 仅单章使用 | 体积 (MB) |",
+                "| :--- | ---: | ---: | ---: | ---: |",
+            ]
+        )
+        for st in char_stats_sorted[:10]:
+            lines.append(
+                f"| `{st['character_group']}` | {st['total']} | {st['chapter_scoped']} | {st['single_chapter']} | {st['bytes'] / (1024 * 1024):.2f} |"
+            )
+
+    if similar_pairs_trimmed:
+        lines.extend(
+            [
+                "",
+                f"## 近重复微差分图对（差异 <= {similarity_threshold:.1f}%，展示前 {len(similar_pairs_trimmed)} 对）",
+                "",
+                "| 分组 | 图 A | 图 B | 像素差异 |",
+                "| :--- | :--- | :--- | ---: |",
+            ]
+        )
+        for sp in similar_pairs_trimmed[:20]:
+            lines.append(f"| `{sp['group']}` | `{sp['asset_a']}` | `{sp['asset_b']}` | {sp['diff_pct']:.2f}% |")
+
+    return ReaderPackAuditResult(
+        source_dir=src.as_posix(),
+        total_files=len(rel_map),
+        total_bytes=total_bytes,
+        by_category={k: dict(v) for k, v in sorted(by_category.items())},
+        by_extension={k: dict(v) for k, v in sorted(by_extension.items())},
+        estimated_webp_bytes=estimated_webp_bytes,
+        estimated_webp_saved_pct=est_saved_pct,
+        unused_assets=unused_assets,
+        single_chapter_sprites=single_chapter_sprites,
+        single_chapter_bgs=single_chapter_bgs,
+        character_sprite_stats=char_stats_sorted,
+        oversized_assets=oversized_assets,
+        similar_pairs=similar_pairs_trimmed,
+        summary_markdown="\n".join(lines),
+    )
+
+
+def optimize_reader_pack(
+    source_dir: Path | str,
+    *,
+    to_webp: bool = True,
+    webp_quality: int = 86,
+    max_cg_width: int = 1920,
+    max_sprite_height: int = 1600,
+    max_portrait_size: int = 256,
+    prune_unused: bool = False,
+    deduplicate_below_pct: float | None = None,
+    dry_run: bool = False,
+    strict_validate: bool = True,
+    pack_output: Path | str | None = None,
+    reader_dir: Path | str | None = None,
+) -> ReaderPackOptimizeResult:
+    """对作品包 `source/` 执行 WebP 压缩、尺寸规范化、孤儿图清理与近重复微差分合并（不改动真源 `04_创作/插画/`）。"""
+    src = Path(source_dir).resolve()
+    assets_dir = src / "assets"
+    if not src.is_dir() or not assets_dir.is_dir():
+        raise FileNotFoundError(f"作品包源目录或 assets 目录不存在: {src}")
+
+    Image = _require_pillow()
+
+    def _current_assets() -> dict[str, Path]:
+        return {
+            p.relative_to(src).as_posix(): p
+            for p in sorted(assets_dir.rglob("*"))
+            if p.is_file() and p.name not in _IGNORED_PACK_NAMES
+        }
+
+    rel_map = _current_assets()
+    before_bytes = sum(p.stat().st_size for p in rel_map.values())
+    deleted_paths: set[str] = set()
+    asset_remap: dict[str, str] = {}
+    ugid_remap: dict[str, str] = {}
+
+    pruned_unused: list[dict[str, Any]] = []
+    merged_duplicates: list[dict[str, Any]] = []
+    converted_to_webp: list[dict[str, Any]] = []
+    rewritten_json_files: list[str] = []
+
+    # 1. 清理未被引用的孤儿资产
+    if prune_unused:
+        all_refs, _ = _collect_asset_chapter_refs(src, list(rel_map.keys()))
+        for rel, full in list(rel_map.items()):
+            if rel not in all_refs:
+                sz = full.stat().st_size
+                pruned_unused.append({"asset": rel, "bytes": sz})
+                deleted_paths.add(rel)
+                if not dry_run:
+                    full.unlink(missing_ok=True)
+        if not dry_run:
+            rel_map = _current_assets()
+
+    # 2. 合并视觉差异极小的近重复微差分图对
+    gallery_path = src / "gallery" / "index.json"
+    gallery_data: dict[str, Any] | None = None
+    if gallery_path.is_file():
+        try:
+            loaded_g = json.loads(gallery_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_g, dict):
+                gallery_data = loaded_g
+        except Exception:
+            gallery_data = None
+
+    if deduplicate_below_pct is not None and deduplicate_below_pct >= 0:
+        active_rels = [r for r in rel_map if r not in deleted_paths]
+        _, ch_refs = _collect_asset_chapter_refs(src, active_rels)
+        thumbs: dict[str, bytes] = {}
+        groups: dict[str, list[str]] = defaultdict(list)
+
+        for rel in active_rels:
+            full = rel_map[rel]
+            if full.suffix.lower() not in {".png", ".webp", ".jpg", ".jpeg"} or is_placeholder_png(full):
+                continue
+            try:
+                thumbs[rel] = _image_thumb_bytes(full, size=32)
+            except Exception:
+                continue
+            cat = _asset_category_from_rel(rel)
+            stem = full.stem
+            if cat == "sprites":
+                groups[f"sprite:{_sprite_group_key(stem)}"].append(rel)
+            elif cat == "cgs":
+                groups[f"cg:{_cg_group_key(stem)}"].append(rel)
+            elif cat == "bg":
+                groups["bg:all"].append(rel)
+
+        def _canonical_rank(rel: str) -> tuple[int, int, int, str]:
+            stem = Path(rel).stem
+            has_diff_suffix = 1 if _DIFF_SUFFIX_RE.search(stem) else 0
+            ch_cnt = len(ch_refs.get(rel, set()))
+            return (-ch_cnt, has_diff_suffix, len(stem), rel)
+
+        for gname, members in groups.items():
+            if len(members) < 2:
+                continue
+            parent = list(range(len(members)))
+
+            def _find(x: int, p: list[int] = parent) -> int:
+                while p[x] != x:
+                    p[x] = p[p[x]]
+                    x = p[x]
+                return x
+
+            def _union(a: int, b: int, p: list[int] = parent) -> None:
+                ra, rb = _find(a, p), _find(b, p)
+                if ra != rb:
+                    p[rb] = ra
+
+            for i in range(len(members)):
+                ta = thumbs[members[i]]
+                for j in range(i + 1, len(members)):
+                    diff = _thumb_diff_pct(ta, thumbs[members[j]])
+                    if diff <= deduplicate_below_pct:
+                        _union(i, j)
+
+            clusters: dict[int, list[str]] = defaultdict(list)
+            for idx, mrel in enumerate(members):
+                clusters[_find(idx)].append(mrel)
+
+            for cluster in clusters.values():
+                if len(cluster) < 2:
+                    continue
+                cluster_sorted = sorted(cluster, key=_canonical_rank)
+                canonical = cluster_sorted[0]
+                t_canon = thumbs[canonical]
+                for dup in cluster_sorted[1:]:
+                    diff = round(_thumb_diff_pct(t_canon, thumbs[dup]), 2)
+                    sz_dup = rel_map[dup].stat().st_size
+                    asset_remap[dup] = canonical
+                    deleted_paths.add(dup)
+                    merged_duplicates.append(
+                        {
+                            "group": gname,
+                            "removed": dup,
+                            "kept": canonical,
+                            "diff_pct": diff,
+                            "saved_bytes": sz_dup,
+                        }
+                    )
+                    if not dry_run:
+                        rel_map[dup].unlink(missing_ok=True)
+
+        # 收集被合并条目的 unlock_gallery_id 并清理 gallery/index.json 防止 DUPLICATE_GALLERY_UNLOCK_KEY
+        if asset_remap and gallery_data is not None:
+            # 1) cgs[]
+            cgs = gallery_data.get("cgs")
+            if isinstance(cgs, list):
+                cg_by_asset: dict[str, str] = {}
+                for item in cgs:
+                    if isinstance(item, dict) and isinstance(item.get("asset"), str) and isinstance(item.get("id"), str):
+                        resolved_a = asset_remap.get(item["asset"], item["asset"])
+                        if item["asset"] not in asset_remap and resolved_a not in cg_by_asset:
+                            cg_by_asset[resolved_a] = item["id"]
+                for item in cgs:
+                    if isinstance(item, dict) and isinstance(item.get("asset"), str) and isinstance(item.get("id"), str):
+                        resolved_a = asset_remap.get(item["asset"], item["asset"])
+                        cg_by_asset.setdefault(resolved_a, item["id"])
+
+                new_cgs: list[dict[str, Any]] = []
+                seen_cg_assets: set[str] = set()
+                for item in cgs:
+                    if not isinstance(item, dict):
+                        continue
+                    orig_a = item.get("asset")
+                    if not isinstance(orig_a, str):
+                        new_cgs.append(item)
+                        continue
+                    canon_a = asset_remap.get(orig_a, orig_a)
+                    canon_id = cg_by_asset.get(canon_a)
+                    if orig_a in asset_remap or canon_a in seen_cg_assets:
+                        if isinstance(item.get("id"), str) and canon_id and item["id"] != canon_id:
+                            ugid_remap[item["id"]] = canon_id
+                        continue
+                    seen_cg_assets.add(canon_a)
+                    new_cgs.append(item)
+                gallery_data["cgs"] = new_cgs
+
+            # 2) scenes[].variants[]
+            scenes = gallery_data.get("scenes")
+            if isinstance(scenes, list):
+                for sc in scenes:
+                    if not isinstance(sc, dict):
+                        continue
+                    variants = sc.get("variants")
+                    if not isinstance(variants, list) or not variants:
+                        continue
+                    var_by_asset: dict[str, str] = {}
+                    for vit in variants:
+                        if isinstance(vit, dict) and isinstance(vit.get("asset"), str):
+                            canon_a = asset_remap.get(vit["asset"], vit["asset"])
+                            v_key = vit.get("unlock_gallery_id")
+                            if vit["asset"] not in asset_remap and isinstance(v_key, str) and canon_a not in var_by_asset:
+                                var_by_asset[canon_a] = v_key
+                    new_vars: list[dict[str, Any]] = []
+                    seen_va: set[str] = set()
+                    for vit in variants:
+                        if not isinstance(vit, dict):
+                            continue
+                        orig_a = vit.get("asset")
+                        if not isinstance(orig_a, str):
+                            new_vars.append(vit)
+                            continue
+                        canon_a = asset_remap.get(orig_a, orig_a)
+                        if orig_a in asset_remap or canon_a in seen_va:
+                            v_key = vit.get("unlock_gallery_id")
+                            canon_key = var_by_asset.get(canon_a)
+                            if isinstance(v_key, str) and canon_key and v_key != canon_key:
+                                ugid_remap[v_key] = canon_key
+                            continue
+                        seen_va.add(canon_a)
+                        new_vars.append(vit)
+                    sc["variants"] = new_vars
+
+            # 3) characters[].outfits[].expressions[]
+            chars = gallery_data.get("characters")
+            if isinstance(chars, list):
+                for ch_entry in chars:
+                    if not isinstance(ch_entry, dict):
+                        continue
+                    for outfit in ch_entry.get("outfits", []):
+                        if not isinstance(outfit, dict):
+                            continue
+                        exprs = outfit.get("expressions")
+                        if not isinstance(exprs, list):
+                            continue
+                        expr_by_asset: dict[str, str] = {}
+                        for eit in exprs:
+                            if isinstance(eit, dict) and isinstance(eit.get("asset"), str):
+                                canon_a = asset_remap.get(eit["asset"], eit["asset"])
+                                e_key = eit.get("unlock_gallery_id")
+                                if eit["asset"] not in asset_remap and isinstance(e_key, str) and canon_a not in expr_by_asset:
+                                    expr_by_asset[canon_a] = e_key
+                        for eit in exprs:
+                            if isinstance(eit, dict) and isinstance(eit.get("asset"), str):
+                                canon_a = asset_remap.get(eit["asset"], eit["asset"])
+                                e_key = eit.get("unlock_gallery_id")
+                                if isinstance(e_key, str):
+                                    expr_by_asset.setdefault(canon_a, e_key)
+                        new_exprs: list[dict[str, Any]] = []
+                        seen_ea: set[str] = set()
+                        for eit in exprs:
+                            if not isinstance(eit, dict):
+                                continue
+                            orig_a = eit.get("asset")
+                            if not isinstance(orig_a, str):
+                                new_exprs.append(eit)
+                                continue
+                            canon_a = asset_remap.get(orig_a, orig_a)
+                            if orig_a in asset_remap or canon_a in seen_ea:
+                                e_key = eit.get("unlock_gallery_id")
+                                canon_key = expr_by_asset.get(canon_a)
+                                if isinstance(e_key, str) and canon_key and e_key != canon_key:
+                                    ugid_remap[e_key] = canon_key
+                                continue
+                            seen_ea.add(canon_a)
+                            new_exprs.append(eit)
+                        outfit["expressions"] = new_exprs
+
+    # 3. 转换为 WebP 并规范化最大分辨率
+    after_bytes_delta = 0
+    if to_webp:
+        active_items = [(r, rel_map[r]) for r in sorted(rel_map) if r not in deleted_paths]
+        for rel, full in active_items:
+            ext = full.suffix.lower()
+            if ext not in {".png", ".jpg", ".jpeg"} or is_placeholder_png(full):
+                continue
+            orig_size = full.stat().st_size
+            cat = _asset_category_from_rel(rel)
+            try:
+                with Image.open(full) as im:
+                    w, h = im.size
+                    work = im
+                    if cat == "portraits" and max(w, h) > max_portrait_size:
+                        scale = max_portrait_size / max(w, h)
+                        work = im.resize(
+                            (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+                            Image.Resampling.LANCZOS,
+                        )
+                    elif cat == "sprites" and h > max_sprite_height:
+                        scale = max_sprite_height / h
+                        work = im.resize(
+                            (max(1, int(round(w * scale))), max_sprite_height),
+                            Image.Resampling.LANCZOS,
+                        )
+                    elif cat in {"bg", "cgs"} and w > max_cg_width:
+                        scale = max_cg_width / w
+                        work = im.resize(
+                            (max_cg_width, max(1, int(round(h * scale)))),
+                            Image.Resampling.LANCZOS,
+                        )
+                    elif rel.lower() == "assets/banner.png" and w > max_cg_width:
+                        scale = max_cg_width / w
+                        work = im.resize(
+                            (max_cg_width, max(1, int(round(h * scale)))),
+                            Image.Resampling.LANCZOS,
+                        )
+                    elif rel.lower() == "assets/cover.png" and h > 1600:
+                        scale = 1600 / h
+                        work = im.resize(
+                            (max(1, int(round(w * scale))), 1600),
+                            Image.Resampling.LANCZOS,
+                        )
+
+                    if work.mode not in {"RGB", "RGBA"}:
+                        work = work.convert("RGBA" if "A" in work.getbands() else "RGB")
+
+                    buf = io.BytesIO()
+                    work.save(buf, format="WEBP", quality=webp_quality, method=4)
+                    webp_bytes = buf.getvalue()
+            except Exception:
+                continue
+
+            if len(webp_bytes) >= orig_size:
+                continue
+
+            new_rel = str(Path(rel).with_suffix(".webp")).replace("\\", "/")
+            new_full = src / new_rel
+            converted_to_webp.append(
+                {
+                    "old_asset": rel,
+                    "new_asset": new_rel,
+                    "before_bytes": orig_size,
+                    "after_bytes": len(webp_bytes),
+                }
+            )
+            after_bytes_delta += len(webp_bytes) - orig_size
+            asset_remap[rel] = new_rel
+            # 如果之前有重复条目映射到 rel，也串联更新到 new_rel
+            for k_old, v_canon in list(asset_remap.items()):
+                if v_canon == rel:
+                    asset_remap[k_old] = new_rel
+
+            if not dry_run:
+                new_full.parent.mkdir(parents=True, exist_ok=True)
+                new_full.write_bytes(webp_bytes)
+                if new_full.resolve() != full.resolve():
+                    full.unlink(missing_ok=True)
+
+    # 4. 写回重写后的全部协议 JSON
+    if not dry_run and (asset_remap or ugid_remap or gallery_data is not None):
+        for jpath in _iter_pack_json_files(src):
+            is_gallery = jpath.resolve() == gallery_path.resolve()
+            if is_gallery and gallery_data is not None:
+                raw_obj: Any = gallery_data
+                changed_gallery = bool(merged_duplicates)
+            else:
+                raw_obj = json.loads(jpath.read_text(encoding="utf-8"))
+                changed_gallery = False
+            rewritten, count = _rewrite_pack_json(
+                raw_obj,
+                asset_remap=asset_remap,
+                ugid_remap=ugid_remap,
+            )
+            if count > 0 or changed_gallery:
+                is_chapter = jpath.parent.name == "chapters"
+                _write_json_strict(jpath, rewritten, allow_stage_patch_nulls=is_chapter)
+                rewritten_json_files.append(jpath.relative_to(src).as_posix())
+
+    if dry_run:
+        removed_bytes = sum(rel_map[r].stat().st_size for r in deleted_paths if r in rel_map)
+        after_bytes = max(0, before_bytes - removed_bytes + after_bytes_delta)
+    else:
+        after_bytes = sum(p.stat().st_size for p in _current_assets().values())
+
+    saved_bytes = max(0, before_bytes - after_bytes)
+    saved_pct = round((saved_bytes / before_bytes) * 100.0, 1) if before_bytes > 0 else 0.0
+
+    validation_dict: dict[str, Any] | None = None
+    packed_path_str: str | None = None
+    if not dry_run:
+        val = validate_reader_target(src, strict=strict_validate, reader_dir=reader_dir)
+        validation_dict = val.to_dict()
+        if pack_output is not None:
+            packed_file, post_val = pack_reader_book(
+                src,
+                pack_output,
+                strict=strict_validate,
+                skip_validate=not strict_validate and not val.ok,
+                reader_dir=reader_dir,
+            )
+            packed_path_str = packed_file.as_posix()
+            if post_val is not None:
+                validation_dict = post_val.to_dict()
+
+    return ReaderPackOptimizeResult(
+        source_dir=src.as_posix(),
+        dry_run=dry_run,
+        before_bytes=before_bytes,
+        after_bytes=after_bytes,
+        saved_bytes=saved_bytes,
+        saved_pct=saved_pct,
+        converted_to_webp=converted_to_webp,
+        pruned_unused=pruned_unused,
+        merged_duplicates=merged_duplicates,
+        rewritten_json_files=rewritten_json_files,
+        validation=validation_dict,
+        packed_path=packed_path_str,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2488,12 +3297,24 @@ class ReaderExporter:
         resources: list[ReaderResourceRequirement] = []
 
         # 1. 封面与横幅检查（整书基础门面）
-        def _real_in_source(rel: str) -> bool:
+        def _find_real_in_source(rel: str) -> str | None:
             cand = source_dir / rel
-            return cand.is_file() and cand.stat().st_size > 0 and not is_placeholder_png(cand)
+            if cand.is_file() and cand.stat().st_size > 0 and not is_placeholder_png(cand):
+                return rel
+            stem_rel = Path(rel).with_suffix("")
+            for alt_ext in (".webp", ".jpg", ".jpeg", ".avif"):
+                alt_rel = f"{stem_rel.as_posix()}{alt_ext}"
+                alt = source_dir / alt_rel
+                if alt.is_file() and alt.stat().st_size > 0:
+                    return alt_rel
+            return None
+
+        def _real_in_source(rel: str) -> bool:
+            return _find_real_in_source(rel) is not None
 
         cover_archive_rel = self.compute_archive_path("cover", settings=settings).relative_to(self._book_dir).as_posix()
-        cover_ready = _real_in_source("assets/cover.png") or illus["cover"] is not None
+        cover_src_rel = _find_real_in_source("assets/cover.png")
+        cover_ready = cover_src_rel is not None or illus["cover"] is not None
         resources.append(
             ReaderResourceRequirement(
                 asset_path="assets/cover.png",
@@ -2505,14 +3326,15 @@ class ReaderExporter:
                 existing_source_path=(
                     illus["cover"].relative_to(self._book_dir).as_posix()
                     if illus["cover"] is not None
-                    else ("source/assets/cover.png" if _real_in_source("assets/cover.png") else None)
+                    else (f"source/{cover_src_rel}" if cover_src_rel else None)
                 ),
                 archive_target_path=cover_archive_rel,
                 recommended_skill="dd-scene-cg-illustrator",
             )
         )
         banner_archive_rel = self.compute_archive_path("banner", settings=settings).relative_to(self._book_dir).as_posix()
-        banner_ready = _real_in_source("assets/banner.png") or illus["banner"] is not None
+        banner_src_rel = _find_real_in_source("assets/banner.png")
+        banner_ready = banner_src_rel is not None or illus["banner"] is not None
         resources.append(
             ReaderResourceRequirement(
                 asset_path="assets/banner.png",
@@ -2524,7 +3346,7 @@ class ReaderExporter:
                 existing_source_path=(
                     illus["banner"].relative_to(self._book_dir).as_posix()
                     if illus["banner"] is not None
-                    else ("source/assets/banner.png" if _real_in_source("assets/banner.png") else None)
+                    else (f"source/{banner_src_rel}" if banner_src_rel else None)
                 ),
                 archive_target_path=banner_archive_rel,
                 recommended_skill="dd-scene-cg-illustrator",
@@ -2539,7 +3361,8 @@ class ReaderExporter:
             bg_slug = Path(bg_asset).stem.lower()
             loc_doc = loc_by_slug.get(bg_slug)
             matched_bg = illus.get("catalog_map", {}).get(bg_asset) or illus["backgrounds"].get(bg_slug)
-            bg_ready = _real_in_source(bg_asset) or matched_bg is not None
+            bg_src_rel = _find_real_in_source(bg_asset)
+            bg_ready = bg_src_rel is not None or matched_bg is not None
             bg_archive_rel = self.compute_archive_path(
                 "background",
                 entity_id=loc_doc.id if loc_doc is not None else None,
@@ -2560,7 +3383,7 @@ class ReaderExporter:
                     existing_source_path=(
                         matched_bg.relative_to(self._book_dir).as_posix()
                         if matched_bg is not None
-                        else (f"source/{bg_asset}" if _real_in_source(bg_asset) else None)
+                        else (f"source/{bg_src_rel}" if bg_src_rel else None)
                     ),
                     archive_target_path=bg_archive_rel,
                     recommended_skill="dd-scene-cg-illustrator",
@@ -2594,14 +3417,17 @@ class ReaderExporter:
             base_path_str = cp.existing_portraits[0] if cp.existing_portraits else None
             c_text = char_context_text.get(cp.entity_id, "")
 
-            # 3.1 常规装扮 + 丰富表情差分（整合对白与叙述中的神态描写；主角/核心出场角色至少规划 3 个表情差分）
+            # 3.1 常规装扮 + 表情差分（核心角色保留跨章复用意识：已有 >=3 张立绘时不再凑数；次要说话人严控差分上限）
             expr_list = list(cp.detected_expressions or ["neutral"])
             if "neutral" not in expr_list:
                 expr_list.insert(0, "neutral")
             for eid_rule, _elbl_rule, epat_rule in _EXPRESSION_RULES:
                 if eid_rule not in expr_list and epat_rule.search(c_text):
                     expr_list.append(eid_rule)
-            if cp.role in ("pov", "featured") and len(expr_list) < 3:
+            if cp.role == "speaker":
+                non_neutral = [e for e in expr_list if e != "neutral"]
+                expr_list = ["neutral"] + (non_neutral[:1] if cp.dialogue_count >= 2 else [])
+            elif cp.role in ("pov", "featured") and len(expr_list) < 3 and len(cp.existing_portraits) < 3:
                 for extra_expr in ("smile", "blush", "tender", "determined"):
                     if extra_expr not in expr_list:
                         expr_list.append(extra_expr)
@@ -2612,6 +3438,7 @@ class ReaderExporter:
                 sp_asset = f"assets/sprites/{cp.entity_id}_default_{expr}.png"
                 ugid = f"gal_{cp.entity_id}_default_{expr}"
                 exact_file = illus.get("catalog_map", {}).get(sp_asset) or char_map.get(expr)
+                sp_src_rel = _find_real_in_source(sp_asset)
                 sp_archive_rel = self.compute_archive_path(
                     "sprite",
                     entity_id=cp.entity_id,
@@ -2619,9 +3446,9 @@ class ReaderExporter:
                     expression=expr,
                     settings=settings,
                 ).relative_to(self._book_dir).as_posix()
-                if _real_in_source(sp_asset):
+                if sp_src_rel is not None:
                     status: Literal["ready", "reuse_base", "missing"] = "ready"
-                    ex_path: str | None = f"source/{sp_asset}"
+                    ex_path: str | None = f"source/{sp_src_rel}"
                 elif exact_file is not None:
                     status = "ready"
                     ex_path = exact_file.relative_to(self._book_dir).as_posix()
@@ -2637,7 +3464,7 @@ class ReaderExporter:
                         category="sprite",
                         title=f"角色立绘 · {cp.name}（常服·{expr_labels.get(expr, expr)}表情差分）",
                         status=status,
-                        recommended_size="1024x1600 或 1200x2000 透明底 PNG（脚底贴底 0.5,1.0，同角色统一尺寸）",
+                        recommended_size="1024x1600 透明底 PNG/WebP（脚底贴底 0.5,1.0，优先跨章复用标准表情库）",
                         reason=(
                             f"本章{cp.role}角色（对白 {cp.dialogue_count} 句），用于对白软切展现「{expr_labels.get(expr, expr)}」微表情"
                         ),
@@ -2651,16 +3478,19 @@ class ReaderExporter:
                     )
                 )
 
-            # 3.2 动作差分立绘（根据本章人物互动/动作描写自动提议，增强 2.5D 舞台灵动感）
-            detected_poses = [
-                pid for pid, _plbl, pat in _POSE_RULES if pat.search(c_text)
-            ]
-            for pose_id in detected_poses[:2]:
+            # 3.2 动作差分立绘（仅对 pov/featured 核心角色收敛提案，单章最多 1 个显著姿态差分）
+            detected_poses = (
+                [pid for pid, _plbl, pat in _POSE_RULES if pat.search(c_text)]
+                if cp.role in ("pov", "featured")
+                else []
+            )
+            for pose_id in detected_poses[:1]:
                 pose_lbl = pose_labels.get(pose_id, pose_id)
                 pose_expr = expr_list[1] if len(expr_list) > 1 else "neutral"
                 pose_asset = f"assets/sprites/{cp.entity_id}_default_{pose_id}_{pose_expr}.png"
                 pose_ugid = f"gal_{cp.entity_id}_default_{pose_id}_{pose_expr}"
                 matched_pose = illus.get("catalog_map", {}).get(pose_asset)
+                pose_src_rel = _find_real_in_source(pose_asset)
                 pose_archive_rel = self.compute_archive_path(
                     "sprite",
                     entity_id=cp.entity_id,
@@ -2669,12 +3499,12 @@ class ReaderExporter:
                     expression=pose_expr,
                     settings=settings,
                 ).relative_to(self._book_dir).as_posix()
-                if _real_in_source(pose_asset) or matched_pose is not None:
+                if pose_src_rel is not None or matched_pose is not None:
                     p_status: Literal["ready", "reuse_base", "missing"] = "ready"
                     p_ex = (
                         matched_pose.relative_to(self._book_dir).as_posix()
                         if matched_pose is not None
-                        else f"source/{pose_asset}"
+                        else f"source/{pose_src_rel}"
                     )
                 elif has_any_base:
                     p_status = "reuse_base"
@@ -2688,8 +3518,8 @@ class ReaderExporter:
                         category="sprite",
                         title=f"动作差分立绘 · {cp.name}（{pose_lbl}·{expr_labels.get(pose_expr, pose_expr)}）",
                         status=p_status,
-                        recommended_size="1024x1600 或 1200x2000 透明底 PNG（传基础立绘参考锁脸与服装，仅换动态姿态）",
-                        reason=f"正文检出「{pose_lbl}」动作描写，增加动作差分可大幅提升阅读器舞台生动度",
+                        recommended_size="1024x1600 透明底 PNG/WebP（传基础立绘参考锁脸与服装，须与常态剪影肉眼明显有别）",
+                        reason=f"正文检出「{pose_lbl}」动作描写，增加可跨章复用的大动作差分提升舞台生动度",
                         entity_id=cp.entity_id,
                         expression=pose_expr,
                         outfit="default",
@@ -2701,15 +3531,18 @@ class ReaderExporter:
                     )
                 )
 
-            # 3.3 不同装扮差分（若正文检出换装/礼服/居家服/制服/作战服/斗篷/战损）
-            detected_outfits = [
-                oid for oid, _olbl, pat in _OUTFIT_RULES if pat.search(c_text)
-            ]
+            # 3.3 不同装扮差分（仅对 pov/featured 核心角色检出换装/礼服/居家服/制服/作战服/斗篷/战损）
+            detected_outfits = (
+                [oid for oid, _olbl, pat in _OUTFIT_RULES if pat.search(c_text)]
+                if cp.role in ("pov", "featured")
+                else []
+            )
             for outfit_id in detected_outfits[:2]:
                 outfit_lbl = outfit_labels.get(outfit_id, outfit_id)
                 outfit_asset = f"assets/sprites/{cp.entity_id}_{outfit_id}_neutral.png"
                 outfit_ugid = f"gal_{cp.entity_id}_{outfit_id}_neutral"
                 matched_outfit = illus.get("catalog_map", {}).get(outfit_asset)
+                outfit_src_rel = _find_real_in_source(outfit_asset)
                 outfit_archive_rel = self.compute_archive_path(
                     "sprite",
                     entity_id=cp.entity_id,
@@ -2717,12 +3550,12 @@ class ReaderExporter:
                     expression="neutral",
                     settings=settings,
                 ).relative_to(self._book_dir).as_posix()
-                if _real_in_source(outfit_asset) or matched_outfit is not None:
+                if outfit_src_rel is not None or matched_outfit is not None:
                     o_status: Literal["ready", "reuse_base", "missing"] = "ready"
                     o_ex = (
                         matched_outfit.relative_to(self._book_dir).as_posix()
                         if matched_outfit is not None
-                        else f"source/{outfit_asset}"
+                        else f"source/{outfit_src_rel}"
                     )
                 elif has_any_base:
                     o_status = "reuse_base"
@@ -2736,7 +3569,7 @@ class ReaderExporter:
                         category="sprite",
                         title=f"换装立绘 · {cp.name}（{outfit_lbl}装扮）",
                         status=o_status,
-                        recommended_size="1024x1600 或 1200x2000 透明底 PNG（保持脸/发型/身材一致，收录画廊换装组）",
+                        recommended_size="1024x1600 透明底 PNG/WebP（保持脸/发型/身材一致，收录画廊换装组）",
                         reason=f"正文检出「{outfit_lbl}」装扮场景，可在阅读器鉴赏室与百科解锁新换装条目",
                         entity_id=cp.entity_id,
                         expression="neutral",
@@ -2750,7 +3583,8 @@ class ReaderExporter:
 
             portrait_asset = f"assets/portraits/{cp.entity_id}_badge.png"
             matched_avatar = illus.get("catalog_map", {}).get(portrait_asset) or illus.get("char_avatars", {}).get(cp.entity_id)
-            portrait_ready = _real_in_source(portrait_asset) or matched_avatar is not None
+            portrait_src_rel = _find_real_in_source(portrait_asset)
+            portrait_ready = portrait_src_rel is not None or matched_avatar is not None
             portrait_archive_rel = self.compute_archive_path(
                 "portrait",
                 entity_id=cp.entity_id,
@@ -2768,7 +3602,7 @@ class ReaderExporter:
                     existing_source_path=(
                         matched_avatar.relative_to(self._book_dir).as_posix()
                         if matched_avatar is not None
-                        else (f"source/{portrait_asset}" if _real_in_source(portrait_asset) else base_path_str)
+                        else (f"source/{portrait_src_rel}" if portrait_src_rel else base_path_str)
                     ),
                     archive_target_path=portrait_archive_rel,
                     recommended_skill="dd-character-illustrator",
@@ -2812,14 +3646,14 @@ class ReaderExporter:
         if intimacy_hit:
             cg_proposals.append(("intimacy", "主角贴贴", "双人亲密贴贴互动", intimacy_hit[:80]))
             seen_cg_kinds.add("intimacy")
-        elif len(cast_profiles) >= 2:
+        elif len(cast_profiles) >= 2 and not meta["cg_assets_used"]:
             lead_names = f"{cast_profiles[0].name}与{cast_profiles[1].name}"
             cg_proposals.append(
                 (
                     "intimacy",
                     "主角贴贴",
                     f"{lead_names}近距离互动贴贴",
-                    f"捕捉{lead_names}在本章中的近身交流、并肩靠拢或微妙肢体互动瞬间（可配 2 张表情差分）",
+                    f"捕捉{lead_names}在本章中的近身交流、并肩靠拢或微妙肢体互动瞬间（最多配 1~2 张高反差差分）",
                 )
             )
             seen_cg_kinds.add("intimacy")
@@ -2830,7 +3664,7 @@ class ReaderExporter:
         if charm_hit:
             cg_proposals.append(("charm_closeup", "角色魅力特写", f"{lead_char_name}魅力高光特写", charm_hit[:80]))
             seen_cg_kinds.add("charm_closeup")
-        elif cast_profiles:
+        elif cast_profiles and not meta["cg_assets_used"]:
             cg_proposals.append(
                 (
                     "charm_closeup",
@@ -2867,7 +3701,8 @@ class ReaderExporter:
                 cg_proposals.append(("climax", "剧情高潮", climax_label, climax_snippet))
                 seen_cg_kinds.add("climax")
 
-        for cg_kind, kind_tag, label, snippet in cg_proposals[:4]:
+        max_new_cgs = 0 if len(meta["cg_assets_used"]) >= 3 else 4 - len(meta["cg_assets_used"])
+        for cg_kind, kind_tag, label, snippet in cg_proposals[:max_new_cgs]:
             cg_id = f"cg_{ch_src.chapter_id}_{next_cg_num:02d}"
             cg_asset = f"assets/cgs/{cg_id}.png"
             while cg_asset in used_cg_assets:
@@ -2878,7 +3713,8 @@ class ReaderExporter:
             next_cg_num += 1
 
             matched_cg = illus.get("catalog_map", {}).get(cg_asset)
-            cg_ready = _real_in_source(cg_asset) or matched_cg is not None
+            cg_src_rel = _find_real_in_source(cg_asset)
+            cg_ready = cg_src_rel is not None or matched_cg is not None
             cg_archive_rel = self.compute_archive_path(
                 "cg",
                 chapter=chapter,
@@ -2892,14 +3728,14 @@ class ReaderExporter:
                     category="cg",
                     title=f"推荐 CG [{kind_tag}] · {label}",
                     status="ready" if cg_ready else "missing",
-                    recommended_size="1920x1080 (16:9 横幅宽屏，破框全屏演出；可选 2~3 张表情差分)",
+                    recommended_size="1920x1080 (16:9 横幅宽屏，破框全屏演出；仅重点 CG 最多配 1~2 张大反差差分)",
                     reason=f"[{kind_tag}] 推荐作为 break_frame=true + standalone_page 收藏级插图（线索：{snippet}）",
                     cg_kind=cg_kind,
                     unlock_gallery_id=cg_id,
                     existing_source_path=(
                         matched_cg.relative_to(self._book_dir).as_posix()
                         if matched_cg is not None
-                        else (f"source/{cg_asset}" if _real_in_source(cg_asset) else None)
+                        else (f"source/{cg_src_rel}" if cg_src_rel else None)
                     ),
                     archive_target_path=cg_archive_rel,
                     recommended_skill="dd-scene-cg-illustrator",
@@ -3050,7 +3886,8 @@ class ReaderExporter:
                 "1. **优先补齐并项目内归档**：所有生成的立绘、头像、场景背景、剧情 CG、封面与横幅，必须先通过 `novel_reader_archive_asset`（或 `ddnovel reader archive`）归档落盘至上表对应的项目目录 `04_创作/插画/...` 并登记 `资产清单.yaml`，严禁仅留在临时缓存目录；",
                 "2. **先占位预演**：如需先看分页与 2.5D 舞台节奏，可执行 `ddnovel reader export -c "
                 f"{ch_src.chapter}` 或调用 `ddbook_generate_placeholder_assets` 生成轻量合法 RGBA 占位图；",
-                "3. **精修与真机验证**：通过 `ddnovel-reader` MCP (`ddbook_upsert_chapter` / `ddbook_preview_stage` / `ddbook_preview_codex` / `ddbook_validate_target(strict=true)`) 精修镜头与防剧透锚点，最后打包 `.ddbook` 或增量 `.ddpatch`。",
+                "3. **精修与真机验证**：通过 `ddnovel-reader` MCP (`ddbook_upsert_chapter` / `ddbook_preview_stage` / `ddbook_preview_codex` / `ddbook_validate_target(strict=true)`) 精修镜头与防剧透锚点；",
+                "4. **跨章复用与体积控制**：优先跨章复用立绘与地点背景，杜绝找茬级微差分（`<3%` 差异改用镜头/追光/特效）；打包前可运行 `ddnovel reader optimize` 转为轻量 WebP（通常可压缩 80%~90%），再输出 `.ddbook` / `.ddpatch`。",
                 "",
             ]
         )
@@ -3490,6 +4327,8 @@ class ReaderExporter:
         volume_id: str | None = None,
         start_chapter: int | None = None,
         end_chapter: int | None = None,
+        optimize_webp: bool = False,
+        webp_quality: int = 86,
     ) -> ReaderExportResult:
         """将当前书库全部可用章节一键导出为 DDNovelReader 作品源目录及 `.ddbook` / `.ddpatch`。"""
         chapters = self._collect_chapters(
@@ -3636,6 +4475,15 @@ class ReaderExporter:
             generate_placeholders=generate_placeholders,
         )
 
+        if optimize_webp:
+            optimize_reader_pack(
+                source_dir,
+                to_webp=True,
+                webp_quality=webp_quality,
+                strict_validate=strict_validate,
+                reader_dir=reader_dir,
+            )
+
         validation = validate_reader_target(
             source_dir,
             strict=strict_validate,
@@ -3700,6 +4548,8 @@ class ReaderExporter:
         chapter_override: Mapping[str, Any] | None = None,
         book_id: str | None = None,
         accent_color: str = "#6CE5E8",
+        optimize_webp: bool = False,
+        webp_quality: int = 86,
     ) -> ReaderExportResult:
         """单独导出或增量更新指定一章至 DDNovelReader 作品目录（保留已有其他章节）。"""
         chapters = self._collect_chapters(
@@ -3869,6 +4719,15 @@ class ReaderExporter:
             generate_placeholders=generate_placeholders,
         )
 
+        if optimize_webp:
+            optimize_reader_pack(
+                source_dir,
+                to_webp=True,
+                webp_quality=webp_quality,
+                strict_validate=strict_validate,
+                reader_dir=reader_dir,
+            )
+
         validation = validate_reader_target(
             source_dir,
             strict=strict_validate,
@@ -3927,12 +4786,16 @@ __all__ = [
     "ChapterResourcePlan",
     "ReaderExportResult",
     "ReaderExporter",
+    "ReaderPackAuditResult",
+    "ReaderPackOptimizeResult",
     "ReaderResourceRequirement",
     "ReaderValidationResult",
     "SyncArchiveResult",
+    "audit_reader_pack",
     "build_reader_patch",
     "discover_reader_dir",
     "is_placeholder_png",
+    "optimize_reader_pack",
     "pack_reader_book",
     "resolve_reader_mcp_command",
     "resolve_reader_mcp_script",

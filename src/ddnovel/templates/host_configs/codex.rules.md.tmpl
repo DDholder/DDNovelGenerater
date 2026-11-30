@@ -31,3 +31,4 @@
 6. **阅读器交付 · DDNovelReader 作品包适配 (`dd-reader-packager`) 与项目内资产归档铁律**：
    - 协同 `novel_reader_*` 与 `ddbook_*` MCP（或 `ddnovel reader` CLI）将当前全书或单独一章导出封装为合规 `.ddbook` / `.ddpatch`；单章设计前**必须先提出视觉资源需求清单（立绘/差分、头像、背景、CG 及已有/缺失状态）**待作者确认。
    - **过程资产强制归档项目底下**：创作与伴读设计中生成的一切图片/媒体资产（角色立绘与差分、角色头像、场景背景、剧情 CG、封面横幅、动态素材等），**必须立即通过 `novel_reader_archive_asset`（或 `ddnovel reader archive`）归档至当前小说项目的 `04_创作/插画/` 对应分类目录并登记 `资产清单.yaml`**，严禁仅留在 `$CODEX_HOME/generated_images/` 等临时目录或仅孤立存放于 `source/assets/`。
+   - **资产复用与体积控制铁律**：优先跨章复用标准立绘表情库与地点背景图，严禁按章制造一次性立绘（`_chNN_`）或肉眼几乎无差异的“找茬级微差分”（`< 3%` 差异改用镜头推拉/追光/特效）；打包前使用 `novel_reader_audit_pack` 审计冗余并通过 `novel_reader_optimize_pack`（或 `ddnovel reader optimize`）统一转为轻量 WebP。

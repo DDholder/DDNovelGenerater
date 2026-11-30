@@ -21,6 +21,7 @@ dependencies = [
     "rich>=13.7",
     "jieba>=0.42.1",
     "fastmcp>=2.3",
+    "pillow>=10.0",
 ]
 
 [project.optional-dependencies]

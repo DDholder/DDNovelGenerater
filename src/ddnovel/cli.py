@@ -32,9 +32,11 @@ from ddnovel.core import (
     ProgressiveParser,
     ReaderExporter,
     SqliteIndexer,
+    audit_reader_pack,
     build_reader_patch,
     estimate_tokens,
     lint_model_setting_doc,
+    optimize_reader_pack,
     pack_reader_book,
     split_frontmatter,
     validate_reader_target,
@@ -3870,6 +3872,14 @@ def reader_export_cmd(
         bool,
         typer.Option("--strict/--no-strict", help="是否启用严格模式（将 warning 视为阻断）"),
     ] = True,
+    optimize_webp: Annotated[
+        bool,
+        typer.Option("--optimize-webp/--no-optimize-webp", help="导出后是否将真实资产转码为轻量 WebP 显著压缩阅读包体积"),
+    ] = False,
+    webp_quality: Annotated[
+        int,
+        typer.Option("--webp-quality", min=1, max=100, help="WebP 转码质量（1~100，默认 86）"),
+    ] = 86,
     reader_dir: Annotated[
         Path | None,
         typer.Option("--reader-dir", "-R", help="指定本机 DDNovelReader 仓库根目录（用于调用 ddnovel_tool.py）"),
@@ -3895,6 +3905,8 @@ def reader_export_cmd(
             reader_dir=reader_dir,
             book_id=book_id,
             accent_color=accent_color,
+            optimize_webp=optimize_webp,
+            webp_quality=webp_quality,
         )
     else:
         res = exporter.export_book(
@@ -3911,6 +3923,8 @@ def reader_export_cmd(
             volume_id=volume_id,
             start_chapter=start,
             end_chapter=end,
+            optimize_webp=optimize_webp,
+            webp_quality=webp_quality,
         )
 
     if as_json:
@@ -4208,6 +4222,228 @@ def reader_archive_cmd(
             f"[bold]资产台账:[/] {res.catalog_path}",
             title="项目视觉资产归档完成 (reader archive)",
             border_style="green",
+        )
+    )
+
+
+@reader_app.command(
+    "audit",
+    epilog=(
+        "示例:\n"
+        "  ddnovel reader audit -d .\n"
+        "  ddnovel reader audit ./04_创作/阅读器作品包/source --threshold 4.0 --json"
+    ),
+)
+@_cli_guard
+def reader_audit_cmd(
+    ctx: typer.Context,
+    source_dir: Annotated[
+        Path | None,
+        typer.Argument(help="作品源目录（省略默认 04_创作/阅读器作品包/source）"),
+    ] = None,
+    threshold: Annotated[
+        float,
+        typer.Option("--threshold", "-t", min=0.0, max=100.0, help="近重复微差分像素差异阈值百分比（默认 4.0）"),
+    ] = 4.0,
+    max_pairs: Annotated[
+        int,
+        typer.Option("--max-pairs", min=1, max=500, help="最多返回的近重复图对数量"),
+    ] = 50,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="输出结构化 JSON 审计报告"),
+    ] = False,
+    book_dir: BookDirOption = None,
+) -> None:
+    """审计 DDNovelReader 作品包的体积分布、跨章复用率、超规格大图与近重复微差分。"""
+    if source_dir is None:
+        bdir = _resolve_book_dir(book_dir, ctx)
+        resolved_src = resolve_reader_pack_dir(bdir) / "source"
+    else:
+        resolved_src = source_dir.resolve()
+
+    res = audit_reader_pack(
+        resolved_src,
+        similarity_threshold=threshold,
+        max_pairs=max_pairs,
+    )
+    if as_json:
+        typer.echo(json.dumps(res.to_dict(), ensure_ascii=False, indent=2))
+        return
+
+    console.print(
+        Panel(
+            f"[bold]源目录:[/] [cyan]{res.source_dir}[/]\n"
+            f"[bold]总资产:[/] {res.total_files} 个 | [bold]总大小:[/] [yellow]{res.total_bytes / (1024 * 1024):.2f} MB[/]\n"
+            f"[bold]预计 WebP 后:[/] [green]{res.estimated_webp_bytes / (1024 * 1024):.2f} MB[/] (可节省约 {res.estimated_webp_saved_pct}%)\n"
+            f"[bold]未引用孤儿图:[/] {len(res.unused_assets)} | [bold]超规格大图:[/] {len(res.oversized_assets)} | "
+            f"[bold]近重复微差分 (<= {threshold:.1f}%):[/] {len(res.similar_pairs)} 对\n"
+            f"[bold]单章一次性立绘:[/] {len(res.single_chapter_sprites)} | [bold]单章背景:[/] {len(res.single_chapter_bgs)}",
+            title="DDNovelReader 作品包体积与冗余审计 (reader audit)",
+            border_style="cyan",
+        )
+    )
+
+    cat_table = Table(title="分类体积分布", show_header=True, header_style="bold cyan")
+    cat_table.add_column("分类")
+    cat_table.add_column("文件数", justify="right")
+    cat_table.add_column("体积 (MB)", justify="right")
+    for cat, info in res.by_category.items():
+        cat_table.add_row(cat, str(info["files"]), f"{info['bytes'] / (1024 * 1024):.2f}")
+    console.print(cat_table)
+
+    if res.character_sprite_stats:
+        sp_table = Table(title="角色立绘数量与跨章复用统计 (Top 10)", show_header=True, header_style="bold cyan")
+        sp_table.add_column("角色组")
+        sp_table.add_column("总立绘", justify="right")
+        sp_table.add_column("按章命名(_chNN_)", justify="right")
+        sp_table.add_column("仅单章使用", justify="right")
+        sp_table.add_column("体积 (MB)", justify="right")
+        for st in res.character_sprite_stats[:10]:
+            sp_table.add_row(
+                st["character_group"],
+                str(st["total"]),
+                str(st["chapter_scoped"]),
+                str(st["single_chapter"]),
+                f"{st['bytes'] / (1024 * 1024):.2f}",
+            )
+        console.print(sp_table)
+
+    if res.similar_pairs:
+        sim_table = Table(
+            title=f"近重复微差分图对 (前 {min(15, len(res.similar_pairs))} 对)",
+            show_header=True,
+            header_style="bold yellow",
+        )
+        sim_table.add_column("分组")
+        sim_table.add_column("图 A")
+        sim_table.add_column("图 B")
+        sim_table.add_column("像素差异", justify="right")
+        for pair in res.similar_pairs[:15]:
+            sim_table.add_row(pair["group"], pair["asset_a"], pair["asset_b"], f"{pair['diff_pct']:.2f}%")
+        console.print(sim_table)
+
+
+@reader_app.command(
+    "optimize",
+    epilog=(
+        "示例:\n"
+        "  ddnovel reader optimize -d . --dry-run\n"
+        "  ddnovel reader optimize ./source --dedup-threshold 2.0 --prune-unused --pack -o ./book_opt.ddbook"
+    ),
+)
+@_cli_guard
+def reader_optimize_cmd(
+    ctx: typer.Context,
+    source_dir: Annotated[
+        Path | None,
+        typer.Argument(help="作品源目录（省略默认 04_创作/阅读器作品包/source）"),
+    ] = None,
+    to_webp: Annotated[
+        bool,
+        typer.Option("--webp/--no-webp", help="是否将非占位 PNG/JPG 转为轻量 WebP（保留透明通道）"),
+    ] = True,
+    quality: Annotated[
+        int,
+        typer.Option("--quality", "-q", min=1, max=100, help="WebP 压缩质量（默认 86）"),
+    ] = 86,
+    max_cg_width: Annotated[
+        int,
+        typer.Option("--max-cg-width", min=320, help="背景/CG/横幅最大宽度（默认 1920）"),
+    ] = 1920,
+    max_sprite_height: Annotated[
+        int,
+        typer.Option("--max-sprite-height", min=320, help="角色立绘最大高度（默认 1600）"),
+    ] = 1600,
+    max_portrait_size: Annotated[
+        int,
+        typer.Option("--max-portrait-size", min=64, help="角色头像最大边长（默认 256）"),
+    ] = 256,
+    prune_unused: Annotated[
+        bool,
+        typer.Option("--prune-unused", help="是否删除未被任何 JSON 引用的孤儿资产"),
+    ] = False,
+    dedup_threshold: Annotated[
+        float | None,
+        typer.Option("--dedup-threshold", min=0.0, max=100.0, help="合并视觉像素差异 <= 该阈值的同组近重复微差分（如 2.0）"),
+    ] = None,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="仅预演统计压缩与去重收益，不修改磁盘文件"),
+    ] = False,
+    pack: Annotated[
+        bool,
+        typer.Option("--pack", help="优化完成后自动重新打包为合规 .ddbook"),
+    ] = False,
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="启用 --pack 时的 .ddbook 输出路径"),
+    ] = None,
+    strict: Annotated[
+        bool,
+        typer.Option("--strict/--no-strict", help="优化后是否执行严格校验"),
+    ] = True,
+    reader_dir: Annotated[
+        Path | None,
+        typer.Option("--reader-dir", "-R", help="指定本机 DDNovelReader 仓库根目录"),
+    ] = None,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="输出结构化 JSON 结果"),
+    ] = False,
+    book_dir: BookDirOption = None,
+) -> None:
+    """对作品包 `source/` 执行 WebP 压缩、尺寸规范化、孤儿清理与近重复微差分合并（不修改项目原图）。"""
+    if source_dir is None:
+        bdir = _resolve_book_dir(book_dir, ctx)
+        resolved_src = resolve_reader_pack_dir(bdir) / "source"
+    else:
+        resolved_src = source_dir.resolve()
+
+    pack_out: Path | None = None
+    if pack and not dry_run:
+        pack_out = output.resolve() if output is not None else (resolved_src.parent / f"{resolved_src.parent.name}.ddbook")
+
+    res = optimize_reader_pack(
+        resolved_src,
+        to_webp=to_webp,
+        webp_quality=quality,
+        max_cg_width=max_cg_width,
+        max_sprite_height=max_sprite_height,
+        max_portrait_size=max_portrait_size,
+        prune_unused=prune_unused,
+        deduplicate_below_pct=dedup_threshold,
+        dry_run=dry_run,
+        strict_validate=strict,
+        pack_output=pack_out,
+        reader_dir=reader_dir,
+    )
+    if as_json:
+        typer.echo(json.dumps(res.to_dict(), ensure_ascii=False, indent=2))
+        return
+
+    val = res.validation or {}
+    lines = [
+        f"[bold]源目录:[/] [cyan]{res.source_dir}[/] {'[yellow](DRY-RUN 预演)[/]' if res.dry_run else ''}",
+        f"[bold]体积变化:[/] {res.before_bytes / (1024 * 1024):.2f} MB -> [green]{res.after_bytes / (1024 * 1024):.2f} MB[/] "
+        f"(节省 {res.saved_bytes / (1024 * 1024):.2f} MB / {res.saved_pct}%)",
+        f"[bold]WebP 转码:[/] {len(res.converted_to_webp)} 张 | "
+        f"[bold]合并近重复:[/] {len(res.merged_duplicates)} 张 | "
+        f"[bold]清理孤儿图:[/] {len(res.pruned_unused)} 张 | "
+        f"[bold]更新 JSON:[/] {len(res.rewritten_json_files)} 个",
+    ]
+    if res.validation is not None:
+        lines.append(
+            f"[bold]协议校验:[/] {'[green]PASSED[/]' if val.get('ok') else '[red]FAILED[/]'} "
+            f"({val.get('tool', '-')}: errors={val.get('errors', 0)}, warnings={val.get('warnings', 0)})"
+        )
+    if res.packed_path:
+        lines.append(f"[bold]已打包 .ddbook:[/] [bold green]{res.packed_path}[/]")
+    console.print(
+        Panel(
+            "\n".join(lines),
+            title="DDNovelReader 作品包体积优化完成 (reader optimize)",
+            border_style="green" if (res.dry_run or val.get("ok", True)) else "red",
         )
     )
 
