@@ -70,6 +70,14 @@ Codex Desktop、ChatGPT Desktop（Codex / Work 本地模式）与 Codex CLI 共�
 
 可选向量检索插件：`uv sync --extra vector`
 
+## 设定创作消费契约
+
+保留 `00_作者设定/`（自由原稿）→ `01_设定集/`（创作消费版）双层结构，不新增第三层。01 中可用普通条目标明**事实约束、行为倾向、表达意图**，不要求重写旧卡。
+
+**装入写作包不等于必须写进正文**：按本章冲突和 POV 可感知范围选用，不把作者比喻当事实，不把人物倾向变成必演动作。语义蒸馏与审校由模型／人工负责，静态 lint 不代替语义判断。
+
+已有书库需刷新对应宿主的技能／规则并重新编译目标章节写作包；同步可能覆盖自定义规则，应先比较并保留定制内容。现有设定、草稿和定稿不会自动改写。详见[实施方案与升级说明](docs/setting-consumption-contract-plan.md)。
+
 ## 文档
 
 - [需求拆解](docs/01-requirements-breakdown.md)
@@ -77,3 +85,4 @@ Codex Desktop、ChatGPT Desktop（Codex / Work 本地模式）与 Codex CLI 共�
 - [开发路线与 DAG](docs/03-development-roadmap-and-dag.md)
 - [架构蓝图](docs/architecture-blueprint.md)
 - [T02 Schema 契约设计与开发流程](docs/T02-schema-contract-design.md)
+- [设定创作消费契约优化方案](docs/setting-consumption-contract-plan.md)

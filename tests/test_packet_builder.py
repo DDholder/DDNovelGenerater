@@ -398,6 +398,8 @@ def test_budget_trimming_priority_and_protected_ends(tmp_path: Path) -> None:
         assert tight_res.budget_total == 3500
         assert tight_res.total_tokens <= 3500
         assert tight_res.total_tokens == estimate_tokens(tight_text)
+        assert "装入写作包不等于必须写进正文" in tight_text
+        assert "不得将设定比喻事实化" in tight_text
 
         slot_map = {s.name: s for s in tight_res.slots}
         assert slot_map[SlotName.GUARDRAILS].trimmed is False
@@ -434,6 +436,8 @@ def test_budget_trimming_priority_and_protected_ends(tmp_path: Path) -> None:
         extreme_text = (book_dir / extreme_res.packet_path).read_text(encoding="utf-8")
         extreme_slots = {s.name: s for s in extreme_res.slots}
 
+        assert "装入写作包不等于必须写进正文" in extreme_text
+        assert "用途标记与表达许可均不得突破" in extreme_text
         assert extreme_slots[SlotName.GUARDRAILS].trimmed is False
         assert extreme_slots[SlotName.GUARDRAILS].dropped_items == []
         assert extreme_slots[SlotName.BEATS].trimmed is False
@@ -613,3 +617,60 @@ def test_packet_builder_isolates_author_notes_strips_memos_and_warns_concrete_le
     assert "备忘块独占词元绝不能进写作包" not in pkt_text
     assert "严禁照抄打卡" in pkt_text and "规则边界" in pkt_text
     assert any("char_suyao" in w for w in res.warnings)
+
+
+@pytest.mark.parametrize("labeled", [False, True], ids=["legacy", "consumption_labels"])
+def test_setting_consumption_contract_preserves_content_and_isolation(
+    tmp_path: Path, labeled: bool,
+) -> None:
+    """旧卡与用途条目均不重写；用途标记不会绕过专题、机密及视角隔离。"""
+    book_dir = _copy_fixture_book("cultivation_rpg", tmp_path)
+    setting_path = book_dir / "01_settings" / "characters" / "char_suyao.md"
+    core = (
+        "身披素白狐裘，随身背着青竹药篓。\n"
+        "接受照顾时可能先保持距离，仅在关系建立时参考。\n"
+        "通过接受帮助与保持距离的张力呈现关系需求。\n"
+    )
+    if labeled:
+        core = (
+            "- **事实约束**：身披素白狐裘，随身背着青竹药篓。\n"
+            "- **行为倾向**：接受照顾时可能先保持距离，仅在关系建立时参考。\n"
+            "- **表达意图**：通过接受帮助与保持距离的张力呈现关系需求。\n"
+            "- **保留表达**：称号药篓客，仅在正式自我介绍时使用。\n"
+        )
+    setting_text = (
+        "---\nid: char_suyao\nname: 苏瑶\ncategory: character\n---\n\n"
+        f"## [核心]\n{core}\n"
+        "## [专题: 药理补注]\n- **事实约束**：专题独占药材雪纹草。\n\n"
+        "## [机密]\n- **表达意图**：机密独占身世铜铃使。\n"
+    )
+    setting_path.write_text(setting_text, encoding="utf-8")
+    source_before = {
+        p.relative_to(book_dir): p.read_bytes()
+        for folder in ("01_settings", "02_structure", "03_state")
+        for p in (book_dir / folder).rglob("*")
+        if p.is_file()
+    }
+
+    result = build_packet(book_dir, 142)
+    text = (book_dir / result.packet_path).read_text(encoding="utf-8")
+
+    for required in (
+        "约束不等于呈现",
+        "装入写作包不等于必须写进正文",
+        "事实约束不得违背但不必主动交代",
+        "行为倾向仅在适用情境参考",
+        "表达意图只指导阅读感受",
+        "未标注用途的旧设定同样适用",
+        "不得将设定比喻事实化",
+        "作者明确指定且符合本章用途",
+        "用途标记与表达许可均不得突破",
+    ):
+        assert required in text
+    assert core.strip() in text
+    assert "专题独占药材雪纹草" not in text
+    assert "机密独占身世铜铃使" not in text
+    assert "char_suyao" in result.blocked_secrets
+    assert "当前主观误判" in text
+    for relative, original in source_before.items():
+        assert (book_dir / relative).read_bytes() == original

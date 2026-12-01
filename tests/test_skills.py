@@ -450,6 +450,53 @@ def test_two_layer_setting_isolation_contracts():
     assert "三留三剥离" in curator_body
 
 
+@pytest.mark.parametrize(
+    "role",
+    ("dd-setting-architect", "dd-structure-planner", "dd-chapter-writer", "dd-state-curator"),
+)
+def test_setting_consumption_contract_in_role_skills(role: str):
+    """技能明确语义消费边界；不把规则存在性断言当作文学效果验收。"""
+    _, body = _parse_skill_markdown(TEMPLATES_SKILLS_DIR / role / "SKILL.md")
+    for required in (
+        "创作消费契约",
+        "事实约束",
+        "行为倾向",
+        "表达意图",
+        "旧",
+        "比喻",
+    ):
+        assert required in body, f"{role} 缺少消费契约: {required}"
+
+    if role == "dd-setting-architect":
+        assert "不新增第三层" in body
+        assert "含义不明时请作者确认" in body
+        assert "告警为空不代表语义蒸馏完成" in body
+        assert "高频外貌" not in body
+    elif role == "dd-chapter-writer":
+        assert "装入写作包不等于必须写进正文" in body
+        assert "不得为自检读取额外历史章节" in body
+        assert "明确指定" in body
+    elif role == "dd-state-curator":
+        assert "不是 `audit` 已实现的自动检测" in body
+        assert "文字重合只能作提示，不能自动判错" in body
+
+
+@pytest.mark.parametrize(
+    "template_name",
+    (
+        "codex.rules.md.tmpl",
+        "antigravity.rules.md.tmpl",
+        "antigravity.chapter_writer.agent.md",
+    ),
+)
+def test_host_templates_preserve_setting_consumption_contract(template_name: str):
+    body = (TEMPLATES_SKILLS_DIR.parent / "host_configs" / template_name).read_text(
+        encoding="utf-8"
+    )
+    for required in ("约束不等于呈现", "事实约束", "行为倾向", "表达意图", "旧卡", "比喻"):
+        assert required in body
+
+
 def test_character_illustrator_skill_domain_requirements():
     fm, body = _parse_skill_markdown(TEMPLATES_SKILLS_DIR / "dd-character-illustrator" / "SKILL.md")
 
