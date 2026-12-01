@@ -789,3 +789,59 @@ def test_install_global_codex_and_chatgpt_plugin(tmp_path: Path):
         fm = yaml.safe_load(fm_yaml)
         assert set(fm.keys()) <= {"name", "description", "license", "allowed-tools", "metadata"}
         assert "<" not in fm["description"] and ">" not in fm["description"]
+
+
+def test_global_codex_and_antigravity_install_deduplicate_agents_skills(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """全局安装不得在 ~/.agents/skills/ 留下 dd-* 副本以免 Antigravity 重复发现，且不误删无关技能。"""
+    import ddnovel.templates.initializer as init_mod
+
+    fake_agy_plugins = tmp_path / ".gemini" / "config" / "plugins"
+    fake_codex_home = tmp_path / ".codex"
+    fake_agents_skills = tmp_path / ".agents" / "skills"
+
+    monkeypatch.setattr(init_mod, "DEFAULT_ANTIGRAVITY_PLUGINS_DIR", fake_agy_plugins)
+    monkeypatch.setattr(init_mod, "DEFAULT_CODEX_HOME_DIR", fake_codex_home)
+    monkeypatch.setattr(init_mod, "DEFAULT_AGENTS_SKILLS_DIR", fake_agents_skills)
+
+    # 预置旧版遗留 ~/.agents/skills/dd-* 与一个无关第三方技能
+    for role in SKILL_ROLES:
+        legacy_dir = fake_agents_skills / role
+        legacy_dir.mkdir(parents=True)
+        (legacy_dir / "SKILL.md").write_text(f"# legacy {role}\n", encoding="utf-8")
+    unrelated_dir = fake_agents_skills / "other-custom-skill"
+    unrelated_dir.mkdir(parents=True)
+    (unrelated_dir / "SKILL.md").write_text("# other\n", encoding="utf-8")
+
+    # 1. 全局安装 Codex：写入 ~/.codex/skills/，并清理 ~/.agents/skills/dd-*
+    codex_res = ProjectInitializer(mcp_command=["/opt/ddnovel/ddnovel-mcp"]).install_global_plugin(
+        "codex",
+        overwrite=True,
+    )
+    assert codex_res.plugin_dir == fake_codex_home.resolve()
+    for role in SKILL_ROLES:
+        assert (fake_codex_home / "skills" / role / "SKILL.md").is_file()
+        assert not (fake_agents_skills / role).exists()
+    assert (unrelated_dir / "SKILL.md").is_file()
+
+    # 2. 再次预置旧版 ~/.agents/skills/dd-* 并删除部分 ~/.codex/skills/ 模拟待迁移场景
+    import shutil
+
+    shutil.rmtree(fake_codex_home / "skills" / SKILL_ROLES[0])
+    legacy_again = fake_agents_skills / SKILL_ROLES[0]
+    legacy_again.mkdir(parents=True)
+    (legacy_again / "SKILL.md").write_text("# legacy again\n", encoding="utf-8")
+
+    # 3. 全局安装 Antigravity：写入插件目录、补齐迁移 ~/.codex/skills/ 并清理 ~/.agents/skills/dd-*
+    agy_res = ProjectInitializer(mcp_command=["/opt/ddnovel/ddnovel-mcp"]).install_global_plugin(
+        "antigravity",
+        overwrite=True,
+    )
+    assert agy_res.plugin_dir == (fake_agy_plugins / "ddnovel").resolve()
+    for role in SKILL_ROLES:
+        assert (fake_agy_plugins / "ddnovel" / "skills" / role / "SKILL.md").is_file()
+        assert (fake_codex_home / "skills" / role / "SKILL.md").is_file()
+        assert not (fake_agents_skills / role).exists()
+    assert (unrelated_dir / "SKILL.md").is_file()

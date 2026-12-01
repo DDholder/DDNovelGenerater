@@ -959,23 +959,33 @@ class ProjectInitializer:
                 book_dir_posix=None,
                 overwrite=overwrite,
             )
+            if plugin_dir is None:
+                # Antigravity 同时扫描 ~/.gemini/config/plugins/ 与 ~/.agents/skills/；
+                # 清理 ~/.agents/skills/ 下旧版遗留的 dd-* 副本（若检测到 ~/.codex 则先补齐迁移至 ~/.codex/skills/）。
+                legacy_agents_skills = DEFAULT_AGENTS_SKILLS_DIR.expanduser().resolve()
+                codex_home = DEFAULT_CODEX_HOME_DIR.expanduser().resolve()
+                has_legacy = any((legacy_agents_skills / role).is_dir() for role in SKILL_ROLES)
+                if has_legacy and codex_home.is_dir():
+                    self._sync_codex_skills(codex_home / "skills", overwrite=False)
+                for role in SKILL_ROLES:
+                    dup_dir = legacy_agents_skills / role
+                    if dup_dir.is_dir():
+                        shutil.rmtree(dup_dir)
         else:
             target_plugin_dir = (
                 Path(plugin_dir).expanduser().resolve()
                 if plugin_dir is not None
                 else DEFAULT_CODEX_HOME_DIR.expanduser().resolve()
             )
+            skills_target = target_plugin_dir / "skills"
             if plugin_dir is None:
-                # Codex / ChatGPT Desktop 同时扫描 ~/.agents/skills/ 与 ~/.codex/skills/；
-                # 全局技能统一写入标准目录 ~/.agents/skills/，并清理 ~/.codex/skills/ 下同名重复副本。
-                skills_target = DEFAULT_AGENTS_SKILLS_DIR.expanduser().resolve()
-                legacy_codex_skills = target_plugin_dir / "skills"
+                # Codex 原生扫描 ~/.codex/skills/，而 ~/.agents/skills/ 会被 Antigravity 同步扫入导致技能重复；
+                # 全局 Codex 技能统一写入 ~/.codex/skills/，并清理 ~/.agents/skills/ 下旧版同名副本。
+                legacy_agents_skills = DEFAULT_AGENTS_SKILLS_DIR.expanduser().resolve()
                 for role in SKILL_ROLES:
-                    dup_dir = legacy_codex_skills / role
+                    dup_dir = legacy_agents_skills / role
                     if dup_dir.is_dir():
                         shutil.rmtree(dup_dir)
-            else:
-                skills_target = target_plugin_dir / "skills"
             written_files = self._render_codex_bundle(
                 config_path=target_plugin_dir / "config.toml",
                 agents_md_path=target_plugin_dir / "AGENTS.md",
@@ -1213,7 +1223,7 @@ class ProjectInitializer:
             agents_md_path.write_text(merged_agents, encoding="utf-8")
             written_files.append(agents_md_path)
 
-        # 3. skills/<role>/SKILL.md（清洗为 Codex 合规 Frontmatter，同步至主目录及全局 ~/.agents/skills/）
+        # 3. skills/<role>/SKILL.md（清洗为 Codex 合规 Frontmatter，同步至目标技能目录）
         written_files.extend(self._sync_codex_skills(skills_root, overwrite=overwrite))
         for extra_root in extra_skills_roots:
             if extra_root.resolve() != skills_root.resolve():
