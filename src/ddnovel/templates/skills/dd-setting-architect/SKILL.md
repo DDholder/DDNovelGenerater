@@ -47,6 +47,7 @@ metadata:
     - "01_设定集/地理"
     - "01_设定集/势力"
     - "01_设定集/人物"
+    - "01_设定集/人物/NPC"
     - "01_设定集/器物"
   cli_commands:
     - "ddnovel setting upsert"
@@ -120,7 +121,8 @@ metadata:
 - `01_设定集/世界观/`：世界观、底层法则、力量体系与规则设定（`category: world` 或 `rule`）
 - `01_设定集/地理/`：大陆、区域、城池、秘境与具体地形设定（`category: geography`）
 - `01_设定集/势力/`：宗门、家族、组织、机构与阵营设定（`category: faction`）
-- `01_设定集/人物/`：角色抽象静态底色档案，含外貌客观特征、核心性格机制、语言分寸概括、身世背景与规则边界（`category: character`）
+- `01_设定集/人物/`：主要角色抽象静态底色档案（`category: character`, `role_tier: main`，默认 `char_` 前缀），含外貌客观特征、核心性格机制、语言分寸概括、身世背景与规则边界。
+- `01_设定集/人物/NPC/`：有重要或长期戏份、但无需按主要角色规格展开的**常驻 NPC 设定层**（`category: character`, `role_tier: npc`，默认 `npc_` 前缀）。`## [核心]` 建议精炼至 **60～150 字**（聚焦职能定位、关键辨识特征与交互分寸，`[专题]`/`[机密]` 按需可选；超过 300 Tokens 会触发轻量超重提醒）；一次性龙套继续不建卡。若某常驻 NPC 后期戏份加重需升格为主要角色，调用 `novel_upsert_setting(..., role_tier="main")`（或 `ddnovel setting upsert <id> --role-tier main`），**保持原 `entity_id` 不变**以零破坏前文引用，引擎会自动把文件迁回 `01_设定集/人物/`。
 - `01_设定集/器物/`：法宝、信物、关键道具与核心证物设定（`category: item`）
 
 ### 1.2 铁律一：面向作者优先与渐进式三级切片（`## [核心]` / `## [专题: X]` / `## [机密]`）
@@ -170,7 +172,7 @@ metadata:
 1. **（可选）读取作者原稿并执行“三留三剥离”抽象提炼**：
    若作者将脑洞、小传、对话样例或灵感备忘写在 `00_作者设定/`，设定师应读取对应原稿，按创作消费契约拆分事实约束、行为倾向与表达意图，将比喻含义转译、样例措辞留在作者层；保留 `00_作者设定/` 原文件不动。
 2. **先查重与检视上下文**：
-   调用 `novel_list_settings`（`ddnovel setting list`）或 `novel_search`（`ddnovel search <关键词>`），确认实体 `id`（遵循 `^(world|rule|loc|fac|char|item|other)_[a-z0-9_]+$` 规范前缀）与 `aliases`（外号/简称）不与现有热池实体冲突。
+   调用 `novel_list_settings`（`ddnovel setting list`）或 `novel_search`（`ddnovel search <关键词>`），确认实体 `id`（遵循 `^(world|rule|loc|fac|char|npc|item|other)_[a-z0-9_]+$` 规范前缀；常驻 NPC 默认使用 `npc_` 前缀并传入 `role_tier="npc"` 或快捷 `category="npc"`）与 `aliases`（外号/简称）不与现有热池实体冲突。
 3. **结构化拆解三级切片**：
    - 将出场所需的基础事实与抽象行为机制提炼入 `## [核心]`，不列必演特征；
    - 将特定场景才用到的招式细则、机关动线、宗门制度放入 `## [专题: <专题名>]`；
@@ -200,9 +202,9 @@ metadata:
 
 | 操作目标 | MCP Tool 名称 | CLI 命令 (`ddnovel ...`) | 说明 |
 | :--- | :--- | :--- | :--- |
-| **新建/更新设定卡** | `novel_upsert_setting` | `ddnovel setting upsert` | 创建或更新 `01_设定集/<分类>/<id>-<对象名>.md`（返回 `abstraction_warnings`）并同步索引 |
+| **新建/更新设定卡** | `novel_upsert_setting` | `ddnovel setting upsert` | 创建或更新 `01_设定集/<分类>/<id>-<对象名>.md`（支持 `role_tier: main\|npc` 与 `category="npc"`，切换层级自动迁移目录，返回 `abstraction_warnings`）并同步索引 |
 | **设定抽象层体检** | — *(含于 `upsert` / `audit`)* | `ddnovel setting lint [--category ...] [-A]` | 批量扫描 `01_设定集/` 是否误混入具象场景、示范台词、动作清单或作者备忘 |
-| **列出全部设定** | `novel_list_settings` | `ddnovel setting list [--category ...] [--include-archived]` | 查看当前热池与冷库设定清单 |
+| **列出全部设定** | `novel_list_settings` | `ddnovel setting list [--category ...] [--role-tier main\|npc] [--include-archived]` | 查看当前热池与冷库设定清单（支持按 `role_tier` 或 `-c npc` 筛选常驻 NPC） |
 | **查看单条设定详情** | `novel_inspect_entity` | `ddnovel setting show <id>` / `ddnovel state inspect <id>` | 查看设定三层切片、别名与关联动态状态 |
 | **五维防吃书影响面扫描** | `novel_setting_impact` | `ddnovel setting impact <id_or_query>` | 跨正文、事实、活跃状态、伏笔、后续蓝图五维扫描引用 |
 | **废案与龙套剪枝瘦身** | `novel_prune_unused` | `ddnovel setting prune [--apply]` | 扫描零引用孤儿设定与远期一次性工具人卡片并按需物理清理 |

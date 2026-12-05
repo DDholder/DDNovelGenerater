@@ -250,3 +250,26 @@ def test_cli_web_export_html_and_invalid_book_guard(tmp_path: Path) -> None:
     )
     assert bad_res.exit_code == 1
     assert "执行失败" in bad_res.output
+
+
+def test_dashboard_snapshot_and_html_include_npc_tier_stats_and_filters(tmp_path: Path) -> None:
+    """验证 Web 快照包含主要角色/常驻 NPC 层级统计，且 HTML 包含层级筛选控件。"""
+    from ddnovel.templates import init_book
+
+    book_dir = tmp_path / "npc_web_book"
+    init_book(book_dir, title="看板NPC层级测试", include_samples=True)
+
+    snap = build_dashboard_snapshot(book_dir)
+    assert snap["stats"]["characters_main"] == 1
+    assert snap["stats"]["characters_npc"] == 1
+    assert snap["entities"]["char_protagonist"]["role_tier"] == "main"
+    assert snap["entities"]["npc_recurring_contact"]["role_tier"] == "npc"
+
+    by_id = {c["id"]: c for c in snap["characters"]}
+    assert by_id["char_protagonist"]["role_tier"] == "main"
+    assert by_id["npc_recurring_contact"]["role_tier"] == "npc"
+
+    html_text = render_standalone_html(snap)
+    assert 'id="char-tier-pills"' in html_text
+    assert 'value="character:npc"' in html_text
+    assert "常驻 NPC" in html_text

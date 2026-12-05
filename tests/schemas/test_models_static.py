@@ -4,7 +4,7 @@ import pytest
 import yaml
 from pydantic import TypeAdapter, ValidationError
 
-from ddnovel.core.schemas._base import EntityStatus, SettingCategory, ThreadAction
+from ddnovel.core.schemas._base import CharacterTier, EntityStatus, SettingCategory, ThreadAction
 from ddnovel.core.schemas.models import (
     ArcDoc,
     Beat,
@@ -128,6 +128,50 @@ def test_setting_doc_aliases_dedupe_exclude_name_and_roundtrip():
 def test_setting_doc_rejects_empty_required_strings(invalid_doc):
     with pytest.raises(ValidationError):
         SettingDoc.model_validate(invalid_doc)
+
+
+def test_setting_doc_role_tier_defaults_and_validation():
+    char_default = SettingDoc.model_validate(
+        {
+            "id": "char_linfan",
+            "name": "林凡",
+            "category": "character",
+            "file_path": "01_设定集/人物/char_linfan-林凡.md",
+        }
+    )
+    assert char_default.role_tier == CharacterTier.MAIN
+
+    npc_doc = SettingDoc.model_validate(
+        {
+            "id": "npc_zhanggui",
+            "name": "老张",
+            "category": "character",
+            "role_tier": "npc",
+            "file_path": "01_设定集/人物/NPC/npc_zhanggui-老张.md",
+        }
+    )
+    assert npc_doc.role_tier == CharacterTier.NPC
+
+    item_doc = SettingDoc.model_validate(
+        {
+            "id": "item_gujing",
+            "name": "古镜",
+            "category": "item",
+            "file_path": "01_设定集/器物/item_gujing-古镜.md",
+        }
+    )
+    assert item_doc.role_tier is None
+
+    with pytest.raises(ValidationError):
+        SettingDoc.model_validate(
+            {
+                "id": "item_gujing",
+                "name": "古镜",
+                "category": "item",
+                "role_tier": "npc",
+                "file_path": "01_设定集/器物/item_gujing-古镜.md",
+            }
+        )
 
 
 # ---------------------------------------------------------------------------

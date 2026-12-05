@@ -41,7 +41,7 @@ from ddnovel.core import (
     split_frontmatter,
     validate_reader_target,
 )
-from ddnovel.core.parser import CATEGORY_SYNONYMS
+from ddnovel.core.parser import _NPC_CATEGORY_SYNONYMS, CATEGORY_SYNONYMS, ROLE_TIER_SYNONYMS
 from ddnovel.core.paths import (
     find_existing_blueprint_file,
     find_existing_setting_file,
@@ -75,6 +75,7 @@ from ddnovel.core.schemas import (
     ChapterWindow,
     CharacterState,
     CharacterStateFile,
+    CharacterTier,
     EntityId,
     EntityStatus,
     FactionState,
@@ -873,12 +874,31 @@ def _compose_setting_body(
     return "\n\n".join(sections)
 
 
+def _parse_cli_role_tier(raw_tier: str | None) -> CharacterTier | None:
+    if raw_tier is None:
+        return None
+    cleaned = raw_tier.strip().lower()
+    if not cleaned:
+        return None
+    if cleaned in ROLE_TIER_SYNONYMS:
+        return ROLE_TIER_SYNONYMS[cleaned]
+    return CharacterTier(cleaned)
+
+
+def _parse_cli_category(raw_category: str) -> SettingCategory:
+    cleaned = raw_category.strip().lower()
+    if cleaned in CATEGORY_SYNONYMS:
+        return CATEGORY_SYNONYMS[cleaned]
+    return SettingCategory(cleaned)
+
+
 @setting_app.command(
     "upsert",
     epilog=(
         "示例:\n"
         "  ddnovel setting upsert char_linfan -n 林凡 -c character -a 凡哥 -t 主角 -C '青云门外门弟子'\n"
-        "  ddnovel setting upsert char_linfan -T '功法:青云诀第三重' -S '上古剑尊转世'\n"
+        "  ddnovel setting upsert npc_zhanggui -n 老张 -c npc -C '城西茶馆掌柜'\n"
+        "  ddnovel setting upsert npc_zhanggui --role-tier main\n"
         "  ddnovel setting upsert --id item_gujing -f ./item_gujing.md"
     ),
 )
@@ -887,7 +907,7 @@ def setting_upsert_cmd(
     ctx: typer.Context,
     entity_id: Annotated[
         str | None,
-        typer.Argument(help="设定实体唯一 ID（如 char_linfan / loc_zhuixinggu）"),
+        typer.Argument(help="设定实体唯一 ID（如 char_linfan / npc_zhanggui / loc_zhuixinggu）"),
     ] = None,
     id_opt: Annotated[
         str | None,
@@ -902,7 +922,15 @@ def setting_upsert_cmd(
         typer.Option(
             "--category",
             "-c",
-            help="设定分类 (world | rule | geography | faction | character | item | other)",
+            help="设定分类 (world | rule | geography | faction | character | npc | item | other)",
+        ),
+    ] = None,
+    role_tier: Annotated[
+        str | None,
+        typer.Option(
+            "--role-tier",
+            "--tier",
+            help="人物层级 (main | npc)，仅适用于 character 分类；切换时自动迁移目录",
         ),
     ] = None,
     status: Annotated[
@@ -959,11 +987,30 @@ def setting_upsert_cmd(
     )
 
     base_doc = file_doc or existing_doc
+    raw_cat_clean = category.strip().lower() if category is not None else ""
+    shortcut_npc = raw_cat_clean in _NPC_CATEGORY_SYNONYMS
     resolved_cat = (
-        SettingCategory(category.strip().lower())
+        _parse_cli_category(category)
         if category is not None
         else (base_doc.category if base_doc is not None else _infer_category_from_id(valid_id))
     )
+    explicit_tier = _parse_cli_role_tier(role_tier)
+    if explicit_tier is not None and resolved_cat != SettingCategory.CHARACTER:
+        raise ValueError("仅人物分类 (character) 设定支持 --role-tier 参数")
+
+    resolved_tier: CharacterTier | None = None
+    if resolved_cat == SettingCategory.CHARACTER:
+        if explicit_tier is not None:
+            resolved_tier = explicit_tier
+        elif shortcut_npc:
+            resolved_tier = CharacterTier.NPC
+        elif base_doc is not None and base_doc.category == SettingCategory.CHARACTER:
+            resolved_tier = base_doc.role_tier
+        elif valid_id.lower().startswith("npc_"):
+            resolved_tier = CharacterTier.NPC
+        else:
+            resolved_tier = CharacterTier.MAIN
+
     resolved_status = (
         EntityStatus(status.strip().lower())
         if status is not None
@@ -1003,6 +1050,7 @@ def setting_upsert_cmd(
         valid_id,
         resolved_cat,
         name=resolved_name,
+        role_tier=resolved_tier,
         for_write=True,
     )
     target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1012,6 +1060,7 @@ def setting_upsert_cmd(
         id=valid_id,
         name=resolved_name,
         category=resolved_cat,
+        role_tier=resolved_tier,
         aliases=resolved_aliases,
         status=resolved_status,
         tags=resolved_tags,
@@ -1021,14 +1070,16 @@ def setting_upsert_cmd(
         secret_text=resolved_secret,
     )
 
-    fm_dict = {
+    fm_dict: dict[str, Any] = {
         "id": validated_doc.id,
         "name": validated_doc.name,
         "aliases": validated_doc.aliases,
         "category": validated_doc.category.value,
-        "status": validated_doc.status.value,
-        "tags": validated_doc.tags,
     }
+    if validated_doc.category == SettingCategory.CHARACTER and validated_doc.role_tier is not None:
+        fm_dict["role_tier"] = validated_doc.role_tier.value
+    fm_dict["status"] = validated_doc.status.value
+    fm_dict["tags"] = validated_doc.tags
     body_md = _compose_setting_body(
         validated_doc.core_text,
         validated_doc.topics,
@@ -1042,12 +1093,17 @@ def setting_upsert_cmd(
         sync_rep = indexer.sync()
 
     abstraction_warnings = lint_model_setting_doc(validated_doc)
+    tier_info = (
+        f" ({validated_doc.role_tier.value})"
+        if validated_doc.role_tier is not None
+        else ""
+    )
 
     console.print(
         Panel(
             f"[bold green]已保存设定卡：[/]{rel_file_path}\n"
             f"ID: [cyan]{validated_doc.id}[/] | 名称: [bold]{validated_doc.name}[/] | "
-            f"分类: {validated_doc.category.value} | 状态: {validated_doc.status.value}\n"
+            f"分类: {validated_doc.category.value}{tier_info} | 状态: {validated_doc.status.value}\n"
             f"别名: {', '.join(validated_doc.aliases) or '无'} | "
             f"专题数: {len(validated_doc.topics)} | "
             f"含机密: {'是' if validated_doc.secret_text else '否'} | "
@@ -1062,7 +1118,12 @@ def setting_upsert_cmd(
 
 @setting_app.command(
     "list",
-    epilog="示例:\n  ddnovel setting list -c character\n  ddnovel setting list --no-archived",
+    epilog=(
+        "示例:\n"
+        "  ddnovel setting list -c character\n"
+        "  ddnovel setting list --role-tier npc\n"
+        "  ddnovel setting list --no-archived"
+    ),
 )
 @_cli_guard
 def setting_list_cmd(
@@ -1072,7 +1133,15 @@ def setting_list_cmd(
         typer.Option(
             "--category",
             "-c",
-            help="按设定分类过滤 (world | rule | geography | faction | character | item | other)",
+            help="按设定分类过滤 (world | rule | geography | faction | character | npc | item | other)",
+        ),
+    ] = None,
+    role_tier: Annotated[
+        str | None,
+        typer.Option(
+            "--role-tier",
+            "--tier",
+            help="按人物层级过滤 (main | npc)",
         ),
     ] = None,
     include_archived: Annotated[
@@ -1087,11 +1156,22 @@ def setting_list_cmd(
 ) -> None:
     """以终端表格列出当前书库中的设定卡片。"""
     bdir = _resolve_book_dir(book_dir, ctx)
-    cat_enum = SettingCategory(category.strip().lower()) if category is not None else None
+    raw_cat_clean = category.strip().lower() if category is not None and category.strip() else ""
+    shortcut_npc = raw_cat_clean in _NPC_CATEGORY_SYNONYMS
+    cat_enum = _parse_cli_category(category) if raw_cat_clean else None
+    tier_enum = _parse_cli_role_tier(role_tier)
+    if shortcut_npc and tier_enum is None:
+        tier_enum = CharacterTier.NPC
+    if tier_enum is not None and cat_enum is not None and cat_enum != SettingCategory.CHARACTER:
+        raise ValueError("仅人物分类 (character) 设定支持 --role-tier 过滤")
 
     with SqliteIndexer(bdir) as indexer:
         indexer.sync()
-        docs = indexer.list_entities(category=cat_enum, include_archived=include_archived)
+        docs = indexer.list_entities(
+            category=cat_enum,
+            role_tier=tier_enum,
+            include_archived=include_archived,
+        )
 
     table = Table(
         title=f"设定卡片列表（共 {len(docs)} 项）",
@@ -1108,10 +1188,15 @@ def setting_list_cmd(
     table.add_column("文件路径", style="dim")
 
     for doc in docs:
+        cat_display = (
+            f"{doc.category.value} ({doc.role_tier.value})"
+            if doc.category == SettingCategory.CHARACTER and doc.role_tier is not None
+            else doc.category.value
+        )
         table.add_row(
             doc.id,
             doc.name,
-            doc.category.value,
+            cat_display,
             doc.status.value,
             "、".join(doc.aliases) if doc.aliases else "-",
             str(len(doc.topics)),
@@ -1165,9 +1250,14 @@ def setting_show_cmd(
     if doc is None:
         raise KeyError(f"未找到设定卡片 '{target}'")
 
+    tier_segment = (
+        f"    [bold]层级:[/] {doc.role_tier.value}"
+        if doc.category == SettingCategory.CHARACTER and doc.role_tier is not None
+        else ""
+    )
     lines: list[str] = [
         f"[bold]ID:[/] [cyan]{doc.id}[/]    [bold]名称:[/] {doc.name}    "
-        f"[bold]分类:[/] {doc.category.value}    [bold]状态:[/] {doc.status.value}",
+        f"[bold]分类:[/] {doc.category.value}{tier_segment}    [bold]状态:[/] {doc.status.value}",
         f"[bold]别名:[/] {'、'.join(doc.aliases) if doc.aliases else '无'}    "
         f"[bold]标签:[/] {'、'.join(doc.tags) if doc.tags else '无'}",
         f"[bold]路径:[/] {doc.file_path}",

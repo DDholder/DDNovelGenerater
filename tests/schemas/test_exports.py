@@ -42,7 +42,7 @@ def test_reexports_complete_and_no_collisions():
             symbol_sources[name] = getattr(mod, name)
 
     expected_all = set(symbol_sources) | {"SCHEMA_VERSION", "export_json_schemas"}
-    assert len(expected_all) == 85
+    assert len(expected_all) == 86
     assert set(schemas.__all__) == expected_all
     assert len(schemas.__all__) == len(expected_all)
 

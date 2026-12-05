@@ -13,7 +13,7 @@ from typing import Final, Literal
 
 import yaml
 
-from ddnovel.core.schemas._base import SettingCategory
+from ddnovel.core.schemas._base import CharacterTier, SettingCategory
 
 # ---------------------------------------------------------------------------
 # 1. 目录与文件名常量（中文主命名 + 旧版英文兼容）
@@ -47,6 +47,9 @@ SETTING_SUBDIR_MAP: Final[dict[SettingCategory, tuple[str, str]]] = {
     SettingCategory.ITEM: ("器物", "items"),
     SettingCategory.OTHER: ("其他", "other"),
 }
+
+ZH_NPC_SUBDIR: Final[str] = "NPC"
+LEGACY_NPC_SUBDIR: Final[str] = "npcs"
 
 ZH_MASTER_OUTLINE_FILENAME: Final[str] = "总纲.md"
 LEGACY_MASTER_OUTLINE_FILENAME: Final[str] = "master_outline.md"
@@ -218,13 +221,29 @@ def resolve_settings_root(book_dir: Path | str, *, for_write: bool = False) -> P
     return _resolve_pair(book_dir, (ZH_SETTINGS_DIR,), (LEGACY_SETTINGS_DIR,), for_write=for_write)
 
 
+def _is_npc_tier(role_tier: CharacterTier | str | None) -> bool:
+    if role_tier is None:
+        return False
+    if isinstance(role_tier, CharacterTier):
+        return role_tier == CharacterTier.NPC
+    return str(role_tier).strip().lower() in {"npc", "npcs", "常驻npc", "重要npc"}
+
+
 def resolve_setting_dir(
     book_dir: Path | str,
     category: SettingCategory,
     *,
+    role_tier: CharacterTier | str | None = None,
     for_write: bool = False,
 ) -> Path:
     zh_sub, legacy_sub = SETTING_SUBDIR_MAP.get(category, ("其他", "other"))
+    if category == SettingCategory.CHARACTER and _is_npc_tier(role_tier):
+        return _resolve_pair(
+            book_dir,
+            (ZH_SETTINGS_DIR, zh_sub, ZH_NPC_SUBDIR),
+            (LEGACY_SETTINGS_DIR, legacy_sub, LEGACY_NPC_SUBDIR),
+            for_write=for_write,
+        )
     return _resolve_pair(
         book_dir,
         (ZH_SETTINGS_DIR, zh_sub),
@@ -691,6 +710,7 @@ def resolve_setting_file(
     category: SettingCategory | str,
     *,
     name: str | None = None,
+    role_tier: CharacterTier | str | None = None,
     for_write: bool = False,
 ) -> Path:
     """解析设定卡文件路径（读取优先命中既有卡，写入支持 ``<id>-<对象名>.md``）。"""
@@ -702,10 +722,10 @@ def resolve_setting_file(
     if not for_write:
         if existing is not None:
             return existing
-        s_dir = resolve_setting_dir(root, cat_enum, for_write=False)
+        s_dir = resolve_setting_dir(root, cat_enum, role_tier=role_tier, for_write=False)
         return s_dir / f"{format_setting_stem(entity_id, name, legacy=legacy_mode)}.md"
 
-    target_dir = resolve_setting_dir(root, cat_enum, for_write=True)
+    target_dir = resolve_setting_dir(root, cat_enum, role_tier=role_tier, for_write=True)
     if not legacy_mode and name is not None and sanitize_filename_label(name):
         return target_dir / f"{format_setting_stem(entity_id, name, legacy=False)}.md"
     if not legacy_mode and name is None and existing is not None:
@@ -1064,6 +1084,15 @@ def is_setting_root_part(part: str) -> bool:
     return part in (ZH_SETTINGS_DIR, LEGACY_SETTINGS_DIR)
 
 
+def is_npc_setting_path(path: Path | str) -> bool:
+    """判断设定路径是否位于 ``NPC/``（或旧版 ``npcs/``）子目录。"""
+    if isinstance(path, str):
+        parts = tuple(p for p in path.replace("\\", "/").split("/") if p)
+    else:
+        parts = path.parts
+    return any(p.lower() in {"npc", "npcs"} for p in parts)
+
+
 def is_structure_root_part(part: str) -> bool:
     return part in (ZH_STRUCTURE_DIR, LEGACY_STRUCTURE_DIR)
 
@@ -1115,6 +1144,7 @@ __all__ = [
     "LEGACY_ILLUSTRATIONS_SUBDIR",
     "LEGACY_MANUSCRIPT_SUBDIR",
     "LEGACY_MASTER_OUTLINE_FILENAME",
+    "LEGACY_NPC_SUBDIR",
     "LEGACY_PACKETS_SUBDIR",
     "LEGACY_READER_PACK_SUBDIR",
     "LEGACY_RELATIONS_FILENAME",
@@ -1146,6 +1176,7 @@ __all__ = [
     "ZH_ILLUSTRATIONS_SUBDIR",
     "ZH_MANUSCRIPT_SUBDIR",
     "ZH_MASTER_OUTLINE_FILENAME",
+    "ZH_NPC_SUBDIR",
     "ZH_PACKETS_SUBDIR",
     "ZH_READER_PACK_SUBDIR",
     "ZH_RELATIONS_FILENAME",
@@ -1178,6 +1209,7 @@ __all__ = [
     "is_factions_state_filename",
     "is_facts_filename",
     "is_legacy_book",
+    "is_npc_setting_path",
     "is_relations_filename",
     "is_setting_root_part",
     "is_state_root_part",

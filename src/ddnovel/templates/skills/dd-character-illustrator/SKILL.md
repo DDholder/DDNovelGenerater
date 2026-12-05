@@ -36,6 +36,7 @@ metadata:
     - codex
   ssot_directories:
     - "01_设定集/人物"
+    - "01_设定集/人物/NPC"
     - "01_设定集/器物"
     - "03_状态/当前"
     - "04_创作/插画/角色立绘"
@@ -88,7 +89,7 @@ metadata:
 
 ## 2. 设定真源读取边界与防剧透原则
 
-1. **核心真源**：优先调用 `novel_inspect_entity`（或 `novel_list_settings` / `novel_search`）读取 `01_设定集/人物/<id>-<角色名>.md` 的 `## [核心]` 与涉及外貌/服饰/体态/标志性器物的 `## [专题: ...]`。
+1. **核心真源**：优先调用 `novel_inspect_entity`（或 `novel_list_settings` / `novel_search`）读取 `01_设定集/人物/<id>-<角色名>.md`（或常驻 NPC 目录 `01_设定集/人物/NPC/<id>-<角色名>.md`）的 `## [核心]` 与涉及外貌/服饰/体态/标志性器物的 `## [专题: ...]`。对于 `role_tier: npc` 的常驻 NPC，默认执行**轻量视觉档**（仅需 1 张经典常服基础立绘 + 1 张说话人微徽章头像，不主动生产多表情、动作或换装差分）。
 2. **动态状态校验**：同步检查 `03_状态/当前/人物状态.yaml`（可通过 `novel_inspect_entity` 或 `ddnovel state inspect <id>` 查看），确认角色当前是否处于特定装束、伤痕、换装或携带特定器物的阶段；默认绘制角色经典常服立绘，若作者指定绘制某章/某阶段状态（如战损、礼服、换装），则按对应状态调整。
 3. **机密切片隔离**：默认**严禁**将 `## [机密]` 中尚未在正文公开的隐藏血脉、真实形态或剧透特征直接画入常规立绘，除非作者明确指示绘制“揭秘版/里形态立绘”。
 4. **作者原稿区边界**：默认不主动扫读 `00_作者设定/`；仅当作者明确点名要求参考 `00_作者设定/` 中某篇外观草稿时方可定向查阅。
@@ -130,7 +131,7 @@ metadata:
 
 | 操作目标 | MCP Tool 名称 | CLI 命令 (`ddnovel ...`) | 说明 |
 | :--- | :--- | :--- | :--- |
-| **列出全部角色设定** | `novel_list_settings` | `ddnovel setting list --category character` | 查询书库中可绘制立绘的角色清单与实体 ID |
+| **列出全部角色设定** | `novel_list_settings` | `ddnovel setting list --category character [--role-tier main\|npc]` | 查询书库中可绘制立绘的主要角色或常驻 NPC 清单与实体 ID |
 | **读取角色设定与动态状态** | `novel_inspect_entity` | `ddnovel setting show <id>` / `ddnovel state inspect <id>` | 获取 `## [核心]` / `## [专题]` 外貌服饰设定及当前状态 |
 | **检索关联器物与服饰细节** | `novel_search` | `ddnovel search <query> --scope setting` | 补充角色武器、信物、宗门制服等视觉设定 |
 | **生成角色立绘图片** | — *(宿主生图能力)* | — *(Antigravity 使用 `image-generator` 子代理)* | 严格套用角色画风规范出图并归档至 `04_创作/插画/角色立绘/` |

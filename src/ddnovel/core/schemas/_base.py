@@ -128,6 +128,13 @@ class SettingCategory(StrEnum):
     OTHER = "other"
 
 
+class CharacterTier(StrEnum):
+    """人物设定层级（仅适用于 ``SettingCategory.CHARACTER``）。"""
+
+    MAIN = "main"
+    NPC = "npc"
+
+
 class EntityStatus(StrEnum):
     """设定实体/势力生命周期状态（势力覆灭统一归入 retired）。"""
 
@@ -183,6 +190,7 @@ class IssueLevel(StrEnum):
 
 ID_PREFIX_CATEGORY: Final[dict[str, SettingCategory]] = {
     "char_": SettingCategory.CHARACTER,
+    "npc_": SettingCategory.CHARACTER,
     "loc_": SettingCategory.GEOGRAPHY,
     "fac_": SettingCategory.FACTION,
     "world_": SettingCategory.WORLD,
@@ -214,6 +222,7 @@ __all__ = [
     "ArcId",
     "ChapterNum",
     "ChapterWindow",
+    "CharacterTier",
     "EntityId",
     "EntityStatus",
     "FrozenDTO",

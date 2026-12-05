@@ -733,3 +733,53 @@ def test_export_optimize_webp_and_planner_caps_and_cli_mcp_smoke(tmp_path: Path)
         assert p_o["dry_run"] is True
 
     asyncio.run(_run_mcp_audit_opt())
+
+
+def test_reader_export_npc_lightweight_visual_plan_and_codex_tag(tmp_path: Path) -> None:
+    """验证常驻 NPC 在伴读规划中走轻量视觉档（仅基础立绘+头像，无差分提案），且时空百科标注常驻NPC。"""
+    book_dir = _create_rich_novel_book(tmp_path)
+    npc_dir = book_dir / "01_设定集" / "人物" / "NPC"
+    npc_dir.mkdir(parents=True, exist_ok=True)
+    (npc_dir / "npc_bo-老伯.md").write_text(
+        "---\n"
+        "id: npc_bo\n"
+        "name: 老伯\n"
+        "category: character\n"
+        "role_tier: npc\n"
+        "status: active\n"
+        "tags: [码头守夜人]\n"
+        "---\n\n"
+        "## [核心]\n"
+        "零点泊位的老守夜人，熟悉潮汐规律。\n",
+        encoding="utf-8",
+    )
+
+    ms_dir = book_dir / "04_创作" / "定稿" / "第01卷"
+    (ms_dir / "第0003章-夜巡灯塔.md").write_text(
+        "# 第3章 夜巡灯塔\n\n"
+        "老伯提着马灯缓步走来，换上一身旧雨衣，脸红又愤怒地挥手回眸大喊：\n"
+        "老伯：「风浪要来了，快收缆绳！」\n"
+        "老伯：「这艘船不能再拖延！」\n",
+        encoding="utf-8",
+    )
+
+    exporter = ReaderExporter(book_dir)
+    plan = exporter.plan_chapter_resources(3)
+    npc_cast = next(c for c in plan.cast if c.entity_id == "npc_bo")
+    assert npc_cast.role_tier == "npc"
+
+    npc_sprites = [r for r in plan.resources if r.category == "sprite" and r.entity_id == "npc_bo"]
+    npc_portraits = [r for r in plan.resources if r.category == "portrait" and r.entity_id == "npc_bo"]
+    assert len(npc_sprites) == 1
+    assert npc_sprites[0].expression == "neutral"
+    assert npc_sprites[0].pose is None
+    assert npc_sprites[0].outfit == "default"
+    assert "常驻NPC立绘" in npc_sprites[0].title
+    assert len(npc_portraits) == 1
+
+    exp = exporter.export_book(pack_ddbook=False, generate_placeholders=True, strict_validate=True)
+    codex = json.loads((Path(exp.source_dir) / "codex" / "entities.json").read_text(encoding="utf-8"))
+    npc_codex = next(e for e in codex["entities"] if e["id"] == "npc_bo")
+    snap = npc_codex["snapshots"][0]
+    assert snap["attributes"]["层级"] == "常驻NPC"
+    assert "常驻NPC" in snap["tags"]

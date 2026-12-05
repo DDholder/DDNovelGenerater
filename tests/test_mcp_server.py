@@ -737,3 +737,108 @@ def test_mcp_upsert_setting_returns_abstraction_warnings(tmp_path: Path) -> None
         assert (book_dir / export_res["output_path"]).is_file()
 
     asyncio.run(_run())
+
+
+def test_mcp_npc_create_filter_and_promote_demote_migration(tmp_path: Path) -> None:
+    """验证 MCP 创建 NPC、按层级过滤、以及 NPC <-> 主要角色升降格保留 ID 并自动迁移目录。"""
+    book_dir = tmp_path / "mcp_npc_book"
+    init_book(book_dir, title="NPC接口测试", include_samples=False)
+
+    async def _run() -> None:
+        server = create_server(book_dir=book_dir)
+
+        # 1. 创建主要角色与常驻 NPC（支持 category="npc" 快捷方式）
+        res_main = _extract_payload(
+            await server.call_tool(
+                "novel_upsert_setting",
+                {
+                    "entity_id": "char_hero",
+                    "name": "陆沉",
+                    "category": "character",
+                    "core_text": "主角团队负责人。",
+                },
+                run_middleware=False,
+            )
+        )
+        assert res_main["ok"] is True
+        assert res_main["setting"]["role_tier"] == "main"
+        assert (book_dir / "01_设定集" / "人物" / "char_hero-陆沉.md").is_file()
+
+        res_npc = _extract_payload(
+            await server.call_tool(
+                "novel_upsert_setting",
+                {
+                    "entity_id": "zhanggui",
+                    "name": "老张",
+                    "category": "npc",
+                    "core_text": "老茶馆掌柜，负责传递街头消息。",
+                },
+                run_middleware=False,
+            )
+        )
+        assert res_npc["ok"] is True
+        assert res_npc["setting"]["id"] == "npc_zhanggui"
+        assert res_npc["setting"]["category"] == "character"
+        assert res_npc["setting"]["role_tier"] == "npc"
+        npc_path = book_dir / "01_设定集" / "人物" / "NPC" / "npc_zhanggui-老张.md"
+        assert npc_path.is_file()
+
+        # 2. 按 role_tier 与 category="npc" 过滤列表
+        list_npc = _extract_payload(
+            await server.call_tool(
+                "novel_list_settings",
+                {"role_tier": "npc"},
+                run_middleware=False,
+            )
+        )
+        assert list_npc["ok"] is True
+        assert [it["id"] for it in list_npc["items"]] == ["npc_zhanggui"]
+
+        list_main = _extract_payload(
+            await server.call_tool(
+                "novel_list_settings",
+                {"category": "character", "role_tier": "main"},
+                run_middleware=False,
+            )
+        )
+        assert [it["id"] for it in list_main["items"]] == ["char_hero"]
+
+        # 3. 升格 NPC -> main：保持原 ID 不变，自动从 人物/NPC/ 迁移回 人物/ 并清理旧文件
+        promote_res = _extract_payload(
+            await server.call_tool(
+                "novel_upsert_setting",
+                {
+                    "entity_id": "npc_zhanggui",
+                    "name": "老张",
+                    "category": "character",
+                    "role_tier": "main",
+                    "core_text": "升格为核心同盟的情报首脑。",
+                },
+                run_middleware=False,
+            )
+        )
+        assert promote_res["ok"] is True
+        assert promote_res["setting"]["id"] == "npc_zhanggui"
+        assert promote_res["setting"]["role_tier"] == "main"
+        promoted_path = book_dir / "01_设定集" / "人物" / "npc_zhanggui-老张.md"
+        assert promoted_path.is_file()
+        assert not npc_path.exists()
+        assert promote_res["migrated_from"] == "01_设定集/人物/NPC/npc_zhanggui-老张.md"
+
+        # 4. 再次更新不显式传 role_tier 时，应维持 main 层级，不回退到 NPC/
+        keep_res = _extract_payload(
+            await server.call_tool(
+                "novel_upsert_setting",
+                {
+                    "entity_id": "npc_zhanggui",
+                    "name": "老张",
+                    "core_text": "维持主要角色地位并补充背景。",
+                },
+                run_middleware=False,
+            )
+        )
+        assert keep_res["setting"]["role_tier"] == "main"
+        assert promoted_path.is_file()
+        assert not npc_path.exists()
+
+    asyncio.run(_run())

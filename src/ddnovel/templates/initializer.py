@@ -35,6 +35,7 @@ from ddnovel.core.paths import (
     ZH_HISTORY_SUBDIR,
     ZH_MANUSCRIPT_SUBDIR,
     ZH_MASTER_OUTLINE_FILENAME,
+    ZH_NPC_SUBDIR,
     ZH_PACKETS_SUBDIR,
     ZH_RELATIONS_FILENAME,
     ZH_SETTINGS_DIR,
@@ -72,6 +73,7 @@ BOOK_SKELETON_DIRS: Final[tuple[str, ...]] = (
     f"{ZH_SETTINGS_DIR}/地理",
     f"{ZH_SETTINGS_DIR}/势力",
     f"{ZH_SETTINGS_DIR}/人物",
+    f"{ZH_SETTINGS_DIR}/人物/{ZH_NPC_SUBDIR}",
     f"{ZH_SETTINGS_DIR}/器物",
     f"{ZH_STRUCTURE_DIR}/{ZH_VOLUMES_SUBDIR}",
     f"{ZH_STRUCTURE_DIR}/{ZH_ARCS_SUBDIR}",
@@ -534,22 +536,35 @@ class ProjectInitializer:
         # 0. 00_作者设定/ 自由设定说明
         write_fn(f"{ZH_AUTHOR_NOTES_DIR}/{ZH_AUTHOR_NOTES_README_FILENAME}", author_readme_tmpl)
 
-        # 1. 01_settings/ 五类起始设定卡
+        # 1. 01_settings/ 起始设定卡（含主要角色与常驻 NPC 示例）
         for card in preset["settings"]:
-            fm = {
+            fm: dict[str, Any] = {
                 "id": card["id"],
                 "name": card["name"],
                 "aliases": card["aliases"],
                 "category": card["category"],
-                "status": card["status"],
-                "tags": card["tags"],
             }
-            body = setting_tmpl.format(
-                core_text=card["core_text"],
-                topic_name=card["topic_name"],
-                topic_text=card["topic_text"],
-                secret_text=card["secret_text"],
-            )
+            if card.get("role_tier"):
+                fm["role_tier"] = card["role_tier"]
+            fm["status"] = card["status"]
+            fm["tags"] = card["tags"]
+            topic_name = str(card.get("topic_name") or "").strip()
+            topic_text = str(card.get("topic_text") or "").strip()
+            secret_text = str(card.get("secret_text") or "").strip()
+            if topic_name and topic_text and secret_text:
+                body = setting_tmpl.format(
+                    core_text=card["core_text"],
+                    topic_name=topic_name,
+                    topic_text=topic_text,
+                    secret_text=secret_text,
+                )
+            else:
+                sections = [f"## [核心]\n{str(card['core_text']).strip()}"]
+                if topic_name and topic_text:
+                    sections.append(f"## [专题: {topic_name}]\n{topic_text}")
+                if secret_text:
+                    sections.append(f"## [机密]\n{secret_text}")
+                body = "\n\n".join(sections)
             write_fn(card["path"], _render_frontmatter_md(fm, body))
 
         # 2. 02_设定/结构 总纲 -> 分卷 -> 单元 -> 首章蓝图

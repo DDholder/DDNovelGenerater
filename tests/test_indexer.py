@@ -1490,3 +1490,62 @@ def test_indexer_and_impact_strictly_exclude_author_notes_layer(tmp_path: Path) 
     with ImpactAnalyzer(book_dir) as analyzer:
         impact_rep = analyzer.scan_impact("霓虹天台独占秘密词元")
         assert impact_rep.hits == []
+
+
+def test_indexer_role_tier_filtering_and_legacy_sqlite_migration(tmp_path: Path) -> None:
+    """验证 role_tier 入库/按层级筛选，以及旧版无 role_tier 列 SQLite 的无损自动迁移。"""
+    import sqlite3
+
+    from ddnovel.core.schemas import CharacterTier
+    from ddnovel.templates.initializer import init_book
+
+    book_dir = tmp_path / "npc_index_book"
+    init_book(book_dir, title="NPC索引测试", include_samples=True)
+
+    # 先模拟创建一个缺少 role_tier 列的旧版 .ddnovel/index.sqlite
+    db_path = book_dir / ".ddnovel" / "index.sqlite"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    legacy_conn = sqlite3.connect(str(db_path))
+    legacy_conn.executescript(
+        """
+        CREATE TABLE entities (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            category TEXT NOT NULL,
+            status TEXT NOT NULL,
+            is_archived INTEGER NOT NULL DEFAULT 0,
+            updated_at_ch INTEGER NOT NULL DEFAULT 0,
+            file_path TEXT NOT NULL,
+            core_text TEXT NOT NULL DEFAULT '',
+            secret_text TEXT,
+            state_yaml_json TEXT,
+            state_file TEXT,
+            tags_json TEXT NOT NULL DEFAULT '[]'
+        );
+        INSERT INTO entities (id, name, category, status, file_path)
+        VALUES ('npc_old', '老周', 'character', 'active', '01_设定集/人物/NPC/npc_old-老周.md');
+        """
+    )
+    legacy_conn.commit()
+    legacy_conn.close()
+
+    with SqliteIndexer(book_dir) as idx:
+        cols = {row[1] for row in idx.conn.execute("PRAGMA table_info(entities)").fetchall()}
+        assert "role_tier" in cols
+        migrated_tier = idx.conn.execute(
+            "SELECT role_tier FROM entities WHERE id = 'npc_old'"
+        ).fetchone()[0]
+        assert migrated_tier == "npc"
+
+        idx.sync()
+        mains = idx.list_entities(category=SettingCategory.CHARACTER, role_tier=CharacterTier.MAIN)
+        npcs = idx.list_entities(category=SettingCategory.CHARACTER, role_tier=CharacterTier.NPC)
+        assert [d.id for d in mains] == ["char_protagonist"]
+        assert {d.id for d in npcs} == {"npc_old", "npc_recurring_contact"}
+
+        idx.rebuild()
+        npcs_after_rebuild = idx.list_entities(
+            category=SettingCategory.CHARACTER, role_tier=CharacterTier.NPC
+        )
+        assert [d.id for d in npcs_after_rebuild] == ["npc_recurring_contact"]
+        assert npcs_after_rebuild[0].role_tier == CharacterTier.NPC

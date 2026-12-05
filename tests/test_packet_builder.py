@@ -674,3 +674,76 @@ def test_setting_consumption_contract_preserves_content_and_isolation(
     assert "当前主观误判" in text
     for relative, original in source_before.items():
         assert (book_dir / relative).read_bytes() == original
+
+
+def test_packet_builder_groups_npcs_and_trims_npcs_before_main_characters(tmp_path: Path) -> None:
+    """验证 Slot 3 单独分组渲染出场常驻 NPC，且预算吃紧时优先裁剪 NPC 保主要角色。"""
+    book_dir = tmp_path / "npc_packet_book"
+    ProjectInitializer().init_book(book_dir, title="NPC写作包测试", include_samples=False)
+
+    (book_dir / "01_设定集" / "人物" / "char_hero-林凡.md").write_text(
+        "---\nid: char_hero\nname: 林凡\ncategory: character\nrole_tier: main\n---\n"
+        "## [核心]\n主角林凡，冷静果决的剑修。\n",
+        encoding="utf-8",
+    )
+    (book_dir / "01_设定集" / "人物" / "char_partner-苏瑶.md").write_text(
+        "---\nid: char_partner\nname: 苏瑶\ncategory: character\nrole_tier: main\n---\n"
+        "## [核心]\n核心同伴苏瑶，擅长符阵推演。\n",
+        encoding="utf-8",
+    )
+    (book_dir / "01_设定集" / "人物" / "NPC" / "npc_innkeeper-老张.md").write_text(
+        "---\nid: npc_innkeeper\nname: 老张\ncategory: character\nrole_tier: npc\n---\n"
+        "## [核心]\n城门茶棚掌柜，暗中替江湖客传递消息。\n" + ("补充细节。" * 25),
+        encoding="utf-8",
+    )
+    (book_dir / "03_状态" / "人物关系.yaml").write_text(
+        "relations:\n"
+        "  - source: char_hero\n"
+        "    target: npc_innkeeper\n"
+        "    relation: 长期购买城内情报\n"
+        "    valid_from_ch: 1\n"
+        "    invalid_at_ch: null\n",
+        encoding="utf-8",
+    )
+    (book_dir / "02_结构" / "章节蓝图" / "第01卷" / "第0001章-茶棚问讯.md").write_text(
+        "---\n"
+        "chapter: 1\n"
+        "volume_id: vol_01\n"
+        "title: 茶棚问讯\n"
+        "pov: char_hero\n"
+        "cast:\n"
+        "  characters: [char_hero, char_partner, npc_innkeeper]\n"
+        "beats:\n"
+        "  - index: 1\n"
+        "    title: 问讯\n"
+        "    content: 林凡与苏瑶在茶棚向老张打听消息。\n"
+        "---\n",
+        encoding="utf-8",
+    )
+
+    # 1. 宽松预算下：独立呈现 ### 出场常驻 NPC 与 #### [NPC] 老张，且带出关系边
+    full_res = build_packet(book_dir, 1)
+    full_text = (book_dir / full_res.packet_path).read_text(encoding="utf-8")
+    assert "### 本章出场角色、势力与关键道具" in full_text
+    assert "### 出场常驻 NPC" in full_text
+    assert "#### [NPC] 老张 (`npc_innkeeper`)" in full_text
+    assert "长期购买城内情报" in full_text
+
+    # 2. 紧缩实体槽位预算时：NPC 优先级 (70) 低于主要角色 (85) 与 POV (95)，优先裁剪 NPC
+    tight_budget = TokenBudgetConfig(
+        total=4200,
+        slots=SlotBudget(
+            guardrails=1000,
+            world_and_facts=400,
+            entities=160,
+            continuity=400,
+            beats=1000,
+        ),
+    )
+    tight_res = build_packet(book_dir, 1, custom_budget=tight_budget)
+    entities_slot = next(s for s in tight_res.slots if s.name == SlotName.ENTITIES)
+    assert entities_slot.trimmed is True
+    assert any("NPC:老张(npc_innkeeper)" in item for item in entities_slot.dropped_items)
+    tight_text = (book_dir / tight_res.packet_path).read_text(encoding="utf-8")
+    assert "林凡" in tight_text
+    assert "苏瑶" in tight_text

@@ -25,6 +25,7 @@ from ._base import (
     ArcId,
     ChapterNum,
     ChapterWindow,
+    CharacterTier,
     EntityId,
     EntityStatus,
     LenientModel,
@@ -73,6 +74,7 @@ class SettingFrontmatter(LenientModel):
     name: str | None = None
     aliases: list[str] = Field(default_factory=list)
     category: SettingCategory | None = None
+    role_tier: CharacterTier | None = None
     status: EntityStatus = EntityStatus.ACTIVE
     tags: list[str] = Field(default_factory=list)
 
@@ -89,6 +91,7 @@ class SettingDoc(ValidatedModel):
     id: EntityId
     name: str = Field(..., min_length=1)
     category: SettingCategory
+    role_tier: CharacterTier | None = None
     aliases: list[str] = Field(default_factory=list)
     status: EntityStatus = EntityStatus.ACTIVE
     tags: list[str] = Field(default_factory=list)
@@ -99,6 +102,11 @@ class SettingDoc(ValidatedModel):
 
     @model_validator(mode="after")
     def _normalize_aliases_and_tags(self) -> Self:
+        if self.category == SettingCategory.CHARACTER:
+            if self.role_tier is None:
+                self.role_tier = CharacterTier.MAIN
+        elif self.role_tier is not None:
+            raise ValueError("仅人物分类 (character) 设定支持 role_tier 字段")
         self.aliases = _clean_str_list(self.aliases, exclude=self.name)
         self.tags = _clean_str_list(self.tags)
         return self

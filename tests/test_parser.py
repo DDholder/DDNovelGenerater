@@ -1403,5 +1403,80 @@ def test_lint_model_setting_doc_flags_concrete_leaks_and_passes_clean_cards(
     assert any("Token" in w or "tokens" in w.lower() for w in bloat_warnings)
 
 
+def test_npc_tier_inference_blueprint_merge_and_lightweight_lint(tmp_path: Path) -> None:
+    """验证 NPC 目录/前缀/Frontmatter 推断优先级、升格覆盖、蓝图出场NPC合并与 300-token 轻量化体检。"""
+    from ddnovel.core.parser import lint_model_setting_doc, parse_setting_md
+    from ddnovel.core.schemas import CharacterTier
+
+    # 1. 无 Frontmatter 放在 NPC/ 目录下，自动识别为 character + npc + npc_ 前缀
+    npc_by_dir = parse_setting_md(
+        tmp_path / "01_设定集" / "人物" / "NPC" / "zhanggui.md",
+        content="## [核心]\n城西茶馆掌柜，消息灵通。\n",
+        book_dir=tmp_path,
+    )
+    assert npc_by_dir.category == SettingCategory.CHARACTER
+    assert npc_by_dir.role_tier == CharacterTier.NPC
+    assert npc_by_dir.id == "npc_zhanggui"
+
+    # 2. 升格后的角色保留 npc_ ID，但 Frontmatter 显式声明 role_tier: main 时以显式为准
+    promoted_doc = parse_setting_md(
+        tmp_path / "01_设定集" / "人物" / "npc_zhanggui-张掌柜.md",
+        content=(
+            "---\n"
+            "id: npc_zhanggui\n"
+            "name: 张掌柜\n"
+            "category: character\n"
+            "role_tier: main\n"
+            "---\n"
+            "## [核心]\n"
+            "昔年隐退的情报头目，现升格为核心同盟。\n"
+        ),
+        book_dir=tmp_path,
+    )
+    assert promoted_doc.category == SettingCategory.CHARACTER
+    assert promoted_doc.role_tier == CharacterTier.MAIN
+    assert promoted_doc.id == "npc_zhanggui"
+
+    # 3. 蓝图中的 cast.npcs 与 ## 出场NPC 区块宽容并入 cast.characters
+    bp = parse_blueprint_md(
+        "第0005章.md",
+        content=(
+            "---\n"
+            "chapter: 5\n"
+            "pov: char_linfan\n"
+            "cast:\n"
+            "  characters: [char_linfan]\n"
+            "  npcs: [npc_zhanggui]\n"
+            "---\n"
+            "## 出场NPC\n"
+            "- npc_xiaotong\n"
+        ),
+    )
+    assert bp.cast.characters == ["char_linfan", "npc_zhanggui", "npc_xiaotong"]
+
+    # 4. NPC 核心区块超过 300 Tokens 即触发轻量超重提醒（而主要角色 350 Tokens 不触发）
+    medium_core = "城西茶馆掌柜熟知三教九流动态与码头旧账，平日为人谨慎圆滑。" * 14
+    npc_overweight = parse_setting_md(
+        tmp_path / "01_设定集" / "人物" / "NPC" / "npc_heavy-老王.md",
+        content=(
+            "---\nid: npc_heavy\nname: 老王\ncategory: character\nrole_tier: npc\n---\n"
+            f"## [核心]\n{medium_core}\n"
+        ),
+        book_dir=tmp_path,
+    )
+    npc_warns = lint_model_setting_doc(npc_overweight)
+    assert any("NPC [核心]" in w and "300" in w for w in npc_warns)
+
+    main_same = parse_setting_md(
+        tmp_path / "01_设定集" / "人物" / "char_main-李四.md",
+        content=(
+            "---\nid: char_main\nname: 李四\ncategory: character\nrole_tier: main\n---\n"
+            f"## [核心]\n{medium_core}\n"
+        ),
+        book_dir=tmp_path,
+    )
+    assert lint_model_setting_doc(main_same) == []
+
+
 
 

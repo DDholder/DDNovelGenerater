@@ -9,6 +9,7 @@ from ddnovel.core.schemas._base import (
     ArcId,
     ChapterNum,
     ChapterWindow,
+    CharacterTier,
     EntityId,
     EntityStatus,
     FrozenDTO,
@@ -250,6 +251,7 @@ def test_thread_id_invalid(invalid_thread):
 
 def test_public_enums_and_prefix_mapping():
     assert set(SettingCategory) == {"world", "rule", "geography", "faction", "character", "item", "other"}
+    assert set(CharacterTier) == {"main", "npc"}
     assert set(EntityStatus) == {"active", "deceased", "retired"}
     assert set(ThreadStatus) == {"planted", "dormant", "active", "resolved"}
     assert "dropped" not in set(ThreadStatus)
@@ -260,6 +262,7 @@ def test_public_enums_and_prefix_mapping():
 
     assert ID_PREFIX_CATEGORY == {
         "char_": SettingCategory.CHARACTER,
+        "npc_": SettingCategory.CHARACTER,
         "loc_": SettingCategory.GEOGRAPHY,
         "fac_": SettingCategory.FACTION,
         "world_": SettingCategory.WORLD,

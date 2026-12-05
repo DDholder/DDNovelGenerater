@@ -601,3 +601,31 @@ def test_reader_packager_skill_domain_requirements():
         "禁止按章生产一次性立绘",
     ):
         assert required_token in body, f"dd-reader-packager 缺少关键规范内容: {required_token}"
+
+
+def test_npc_layer_documented_across_relevant_skills_and_rules():
+    """验证常驻 NPC 设定层（01_设定集/人物/NPC 与 role_tier）在相关技能与宿主规则中均完整同步。"""
+    arch_fm, arch_body = _parse_skill_markdown(TEMPLATES_SKILLS_DIR / "dd-setting-architect" / "SKILL.md")
+    assert "01_设定集/人物/NPC" in arch_fm["metadata"]["ssot_directories"]
+    assert "01_设定集/人物/NPC" in arch_body
+    assert "role_tier" in arch_body
+
+    _, planner_body = _parse_skill_markdown(TEMPLATES_SKILLS_DIR / "dd-structure-planner" / "SKILL.md")
+    assert "出场常驻 NPC" in planner_body
+
+    _, curator_body = _parse_skill_markdown(TEMPLATES_SKILLS_DIR / "dd-state-curator" / "SKILL.md")
+    assert "01_设定集/人物/NPC" in curator_body
+
+    illus_fm, illus_body = _parse_skill_markdown(
+        TEMPLATES_SKILLS_DIR / "dd-character-illustrator" / "SKILL.md"
+    )
+    assert "01_设定集/人物/NPC" in illus_fm["metadata"]["ssot_directories"]
+    assert "01_设定集/人物/NPC" in illus_body
+
+    _, reader_body = _parse_skill_markdown(TEMPLATES_SKILLS_DIR / "dd-reader-packager" / "SKILL.md")
+    assert "常驻NPC" in reader_body
+
+    for tmpl_name in ("antigravity.rules.md.tmpl", "codex.rules.md.tmpl"):
+        tmpl_text = (TEMPLATES_SKILLS_DIR.parent / "host_configs" / tmpl_name).read_text(encoding="utf-8")
+        assert "01_设定集/人物/NPC" in tmpl_text
+        assert "role_tier: npc" in tmpl_text

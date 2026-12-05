@@ -678,6 +678,11 @@
         <button type="button" class="pill-opt" data-val="no_state">仅静态设定</button>
         <button type="button" class="pill-opt" data-val="all">全部</button>
       </div>
+      <div class="pill-switch" id="char-tier-pills">
+        <button type="button" class="pill-opt active" data-val="all">全部层级</button>
+        <button type="button" class="pill-opt" data-val="main">主要角色</button>
+        <button type="button" class="pill-opt" data-val="npc">常驻 NPC</button>
+      </div>
       <select id="char-loc-filter" class="select">
         <option value="">全部所在地</option>
       </select>
@@ -725,7 +730,8 @@
           <g id="graph-viewport"></g>
         </svg>
         <div class="graph-legend">
-          <span><i class="legend-dot" style="background:#3b82f6"></i>人物</span>
+          <span><i class="legend-dot" style="background:#3b82f6"></i>主要角色</span>
+          <span><i class="legend-dot" style="background:#0ea5e9"></i>常驻 NPC</span>
           <span><i class="legend-dot" style="background:#8b5cf6"></i>势力</span>
           <span><i class="legend-dot" style="background:#10b981"></i>地理</span>
           <span><i class="legend-dot" style="background:#f59e0b"></i>器物/其他</span>
@@ -783,7 +789,9 @@
       </select>
       <select id="setting-cat-filter" class="select" style="display:none">
         <option value="">全部分类</option>
-        <option value="character">人物 (character)</option>
+        <option value="character">全部人物 (character)</option>
+        <option value="character:main">主要角色 (character · main)</option>
+        <option value="character:npc">常驻 NPC (character · npc)</option>
         <option value="faction">势力 (faction)</option>
         <option value="geography">地理 (geography)</option>
         <option value="item">器物 (item)</option>
@@ -831,6 +839,7 @@
     showSecrets: false,
     revealedIds: new Set(),
     charStatus: "active",
+    charTier: "all",
     charSearch: "",
     charLoc: "",
     relMode: "at_chapter",
@@ -919,16 +928,18 @@
     if (!eid) return null;
     const ent = DATA && DATA.entities ? DATA.entities[eid] : null;
     if (ent) {
-      return { id: eid, name: ent.name, category: ent.category, has_setting: true };
+      return { id: eid, name: ent.name, category: ent.category, role_tier: ent.role_tier || null, has_setting: true };
     }
     let cat = "other";
-    if (eid.startsWith("char_")) cat = "character";
+    let tier = null;
+    if (eid.startsWith("char_")) { cat = "character"; tier = "main"; }
+    else if (eid.startsWith("npc_")) { cat = "character"; tier = "npc"; }
     else if (eid.startsWith("fac_")) cat = "faction";
     else if (eid.startsWith("loc_")) cat = "geography";
     else if (eid.startsWith("item_")) cat = "item";
     else if (eid.startsWith("world_")) cat = "world";
     else if (eid.startsWith("rule_")) cat = "rule";
-    return { id: eid, name: eid, category: cat, has_setting: false };
+    return { id: eid, name: eid, category: cat, role_tier: tier, has_setting: false };
   }
 
   function renderEntityChip(refOrId, showIdAlways = false) {
@@ -947,7 +958,7 @@
     const s = val.trim();
     if (!s) return false;
     if (DATA && DATA.entities && DATA.entities[s]) return true;
-    return /^(char|fac|loc|item|world|rule)_[a-z0-9_]+$/.test(s);
+    return /^(char|npc|fac|loc|item|world|rule)_[a-z0-9_]+$/.test(s);
   }
 
   function renderSmartValue(val) {
@@ -1069,7 +1080,7 @@
 
     const kpis = [
       { label: "当前推进章节", val: `第 ${s.effective_chapter ?? 0} 章`, sub: `下一规划章：第 ${s.next_chapter ?? 1} 章`, tab: "history" },
-      { label: "人物档案（活跃/总计）", val: `${s.characters_active ?? 0} / ${s.characters_total ?? 0}`, sub: `共 ${s.entities_total ?? 0} 份设定卡`, tab: "characters" },
+      { label: "人物档案（活跃/总计）", val: `${s.characters_active ?? 0} / ${s.characters_total ?? 0}`, sub: `主要 ${s.characters_main ?? 0} · 常驻 NPC ${s.characters_npc ?? 0}（共 ${s.entities_total ?? 0} 卡）`, tab: "characters" },
       { label: "双时态关系（生效/总计）", val: `${s.relations_valid ?? 0} / ${s.relations_total ?? 0}`, sub: "支持章号时间轴回溯", tab: "relations" },
       { label: "未完结悬线 / 伏笔", val: `${s.threads_open ?? 0}`, sub: `台账总计 ${s.threads_total ?? 0} 条`, tab: "threads" },
       { label: "下章伏笔雷达预警", val: `${s.radar_alerts ?? 0}`, sub: s.radar_alerts > 0 ? "存在窗口到期/断线/实体命中" : "暂无紧急伏笔预警", tab: "threads" },
@@ -1200,6 +1211,8 @@
       if (state.charStatus === "active" && (c.is_archived || !c.has_state)) return false;
       if (state.charStatus === "archived" && !c.is_archived) return false;
       if (state.charStatus === "no_state" && c.has_state) return false;
+      const tier = c.role_tier || "main";
+      if (state.charTier !== "all" && tier !== state.charTier) return false;
       if (state.charLoc && c.location !== state.charLoc) return false;
       if (!q) return true;
       const hay = [
@@ -1220,6 +1233,9 @@
     grid.innerHTML = list.map((c) => {
       const eb = c.epistemic_bounds || { knows: [], unaware_of: [], misbelieves: [] };
       const ebTotal = (eb.knows || []).length + (eb.unaware_of || []).length + (eb.misbelieves || []).length;
+      const tierBadge = (c.role_tier === "npc")
+        ? `<span class="badge badge-accent">常驻 NPC</span>`
+        : `<span class="badge badge-cyan">主要角色</span>`;
       const statusBadge = c.is_archived
         ? `<span class="badge badge-neutral">已归档</span>`
         : c.has_state
@@ -1231,6 +1247,7 @@
             <div>
               <h3 class="card-title">${escapeHtml(c.name)} <span class="mono" style="color:var(--text-subtle);font-weight:400">${escapeHtml(c.id)}</span></h3>
               <div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                ${tierBadge}
                 ${statusBadge}
                 ${c.setting_status && c.setting_status !== "active" ? `<span class="badge badge-danger">${escapeHtml(c.setting_status)}</span>` : ""}
                 ${c.location_ref ? `<span>📍 ${renderEntityChip(c.location_ref)}</span>` : ""}
@@ -1513,7 +1530,9 @@
       const p = state.graphPositions.get(node.id);
       const deg = degreeMap.get(node.id) || 1;
       const rad = Math.min(26, 15 + deg * 1.1);
-      const color = CAT_COLORS[node.category] || CAT_COLORS.other;
+      const color = (node.category === "character" && node.role_tier === "npc")
+        ? "#0ea5e9"
+        : (CAT_COLORS[node.category] || CAT_COLORS.other);
       const isSelected = selected === node.id;
       const dimmed = selected && !neighborIds.has(node.id);
       const label = node.name && node.name !== node.id ? node.name : node.id;
@@ -1723,7 +1742,13 @@
       catSel.style.display = "inline-block";
       const allEnts = Object.values(DATA.entities || {}).sort((a, b) => a.id.localeCompare(b.id));
       const list = allEnts.filter((e) => {
-        if (state.settingCat && e.category !== state.settingCat) return false;
+        if (state.settingCat === "character:main") {
+          if (e.category !== "character" || e.role_tier === "npc") return false;
+        } else if (state.settingCat === "character:npc") {
+          if (e.category !== "character" || e.role_tier !== "npc") return false;
+        } else if (state.settingCat && e.category !== state.settingCat) {
+          return false;
+        }
         if (!q) return true;
         const hay = [
           e.id, e.name, ...(e.aliases || []), ...(e.tags || []), e.core_text || "",
@@ -1742,6 +1767,7 @@
               <h3 class="card-title">${escapeHtml(e.name)} <span class="mono" style="color:var(--text-subtle);font-weight:400">${escapeHtml(e.id)}</span></h3>
               <div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap">
                 <span class="badge badge-accent">${escapeHtml(CAT_LABELS[e.category] || e.category)}</span>
+                ${e.category === "character" && e.role_tier === "npc" ? `<span class="badge badge-cyan">常驻 NPC</span>` : ""}
                 <span class="badge ${e.status === "active" ? "badge-success" : "badge-neutral"}">${escapeHtml(e.status)}</span>
                 ${(e.aliases || []).length > 0 ? `<span class="badge badge-neutral">别名: ${escapeHtml(e.aliases.join("、"))}</span>` : ""}
               </div>
@@ -1766,6 +1792,10 @@
     const subParts = [
       `<span class="badge badge-accent">${escapeHtml(CAT_LABELS[ref.category] || ref.category)}</span>`,
     ];
+    if (ref.category === "character") {
+      const tier = (ent && ent.role_tier) || ref.role_tier || "main";
+      subParts.push(`<span class="badge badge-cyan">${tier === "npc" ? "常驻 NPC" : "主要角色"}</span>`);
+    }
     if (ent) {
       subParts.push(`<span class="badge ${ent.status === "active" ? "badge-success" : "badge-neutral"}">${escapeHtml(ent.status)}</span>`);
       if ((ent.aliases || []).length > 0) subParts.push(`<span class="badge badge-neutral">别名: ${escapeHtml(ent.aliases.join("、"))}</span>`);
@@ -2113,6 +2143,7 @@
 
     // Character filters
     bindPillGroup("char-status-pills", (val) => { state.charStatus = val; renderCharacters(); });
+    bindPillGroup("char-tier-pills", (val) => { state.charTier = val; renderCharacters(); });
     document.getElementById("char-search").addEventListener("input", (ev) => { state.charSearch = ev.target.value; renderCharacters(); });
     document.getElementById("char-loc-filter").addEventListener("change", (ev) => { state.charLoc = ev.target.value; renderCharacters(); });
 

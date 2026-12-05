@@ -829,3 +829,80 @@ def test_cli_chapter_export_bundles_manuscripts_into_txt(tmp_path: Path) -> None
     assert "第 1 章 初遇" in txt
     assert "第 2 章 再会" in txt
     assert txt.index("第 1 章 初遇") < txt.index("第 2 章 再会")
+
+
+def test_cli_setting_npc_create_filter_and_promote_demote(tmp_path: Path) -> None:
+    """验证 CLI setting upsert/list/show 对 --role-tier 与 -c npc 的创建、筛选与目录迁移支持。"""
+    book_dir = _init_sample_book(tmp_path / "book_npc_cli")
+
+    # 1. 创建常驻 NPC
+    res_create = runner.invoke(
+        app,
+        [
+            "-d",
+            str(book_dir),
+            "setting",
+            "upsert",
+            "npc_laozhang",
+            "--name",
+            "老张",
+            "-c",
+            "npc",
+            "--core",
+            "码头仓库管理员，熟悉货船班次。",
+        ],
+    )
+    assert res_create.exit_code == 0, res_create.output
+    npc_file = book_dir / "01_设定集" / "人物" / "NPC" / "npc_laozhang-老张.md"
+    assert npc_file.is_file()
+
+    # 2. 按 --role-tier npc 列表筛选与 show 详情显示层级
+    res_list_npc = runner.invoke(
+        app,
+        ["-d", str(book_dir), "setting", "list", "--role-tier", "npc"],
+    )
+    assert res_list_npc.exit_code == 0, res_list_npc.output
+    assert "npc_laozhang" in res_list_npc.output
+    assert "char_protagonist" not in res_list_npc.output
+
+    res_show = runner.invoke(
+        app,
+        ["-d", str(book_dir), "setting", "show", "npc_laozhang"],
+    )
+    assert res_show.exit_code == 0, res_show.output
+    assert "层级:" in res_show.output and "npc" in res_show.output
+
+    # 3. 升格为 main 并自动迁移至 01_设定集/人物/
+    res_promote = runner.invoke(
+        app,
+        [
+            "-d",
+            str(book_dir),
+            "setting",
+            "upsert",
+            "npc_laozhang",
+            "--role-tier",
+            "main",
+        ],
+    )
+    assert res_promote.exit_code == 0, res_promote.output
+    main_file = book_dir / "01_设定集" / "人物" / "npc_laozhang-老张.md"
+    assert main_file.is_file()
+    assert not npc_file.exists()
+
+    # 4. 降格回 npc 并迁移回 NPC/
+    res_demote = runner.invoke(
+        app,
+        [
+            "-d",
+            str(book_dir),
+            "setting",
+            "upsert",
+            "npc_laozhang",
+            "--role-tier",
+            "npc",
+        ],
+    )
+    assert res_demote.exit_code == 0, res_demote.output
+    assert npc_file.is_file()
+    assert not main_file.exists()

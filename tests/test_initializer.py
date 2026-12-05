@@ -16,10 +16,12 @@ from ddnovel.core.schemas import (
     ArcDoc,
     BlueprintDoc,
     CharacterStateFile,
+    CharacterTier,
     FactionStateFile,
     HostKind,
     NovelConfig,
     RelationsFile,
+    SettingCategory,
     StyleGuide,
     ThreadsFile,
     VolumeDoc,
@@ -99,7 +101,7 @@ def test_init_book_all_genres_schema_parser_and_matcher_integration(tmp_path: Pa
     # 3. 设定维 01_设定集/ 使用 ProgressiveParser (T03) 解析与三层切片校验
     parser = ProgressiveParser(book_dir=book_dir)
     setting_files = sorted((book_dir / "01_设定集").rglob("*.md"))
-    assert len(setting_files) == 5
+    assert len(setting_files) == 6
 
     settings = [parser.parse_setting_md(path) for path in setting_files]
     setting_ids = {doc.id for doc in settings}
@@ -108,16 +110,24 @@ def test_init_book_all_genres_schema_parser_and_matcher_integration(tmp_path: Pa
         "loc_starter_stage",
         "fac_main_org",
         "char_protagonist",
+        "npc_recurring_contact",
         "item_key_token",
     }
+    by_id = {doc.id: doc for doc in settings}
+    assert by_id["char_protagonist"].category == SettingCategory.CHARACTER
+    assert by_id["char_protagonist"].role_tier == CharacterTier.MAIN
+    assert by_id["npc_recurring_contact"].category == SettingCategory.CHARACTER
+    assert by_id["npc_recurring_contact"].role_tier == CharacterTier.NPC
+
     for doc in settings:
         assert doc.core_text.strip()
         assert len(doc.topics) >= 1
-        assert doc.secret_text is not None and doc.secret_text.strip()
-        # 机密切片严格物理隔离，不可混入 core_text / topics
-        assert doc.secret_text not in doc.core_text
-        for topic_val in doc.topics.values():
-            assert doc.secret_text not in topic_val
+        if doc.role_tier != CharacterTier.NPC:
+            assert doc.secret_text is not None and doc.secret_text.strip()
+            # 机密切片严格物理隔离，不可混入 core_text / topics
+            assert doc.secret_text not in doc.core_text
+            for topic_val in doc.topics.values():
+                assert doc.secret_text not in topic_val
 
     # 4. 结构维 02_结构/ 校验与 T04 AliasMatcher 联动嗅探
     expected_structure_names = {

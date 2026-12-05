@@ -39,8 +39,10 @@ from ddnovel.core import (
     validate_reader_target,
 )
 from ddnovel.core.parser import (
+    _NPC_CATEGORY_SYNONYMS,
     CATEGORY_PREFIX_MAP,
     CATEGORY_SYNONYMS,
+    ROLE_TIER_SYNONYMS,
     STATUS_MAP,
     THREAD_ACTION_MAP,
 )
@@ -78,6 +80,7 @@ from ddnovel.core.schemas import (
     ChapterWindow,
     CharacterState,
     CharacterStateFile,
+    CharacterTier,
     EntityId,
     EntityStatus,
     FactionState,
@@ -249,7 +252,26 @@ def _normalize_status(raw_status: str | EntityStatus | None) -> EntityStatus:
     return EntityStatus(cleaned)
 
 
-def _normalize_entity_id_for_category(raw_id: str, category: SettingCategory) -> str:
+def _normalize_role_tier(raw_tier: str | CharacterTier | None) -> CharacterTier | None:
+    """将中英文角色层级归一化为 ``CharacterTier`` 枚举。"""
+    if raw_tier is None:
+        return None
+    if isinstance(raw_tier, CharacterTier):
+        return raw_tier
+    cleaned = str(raw_tier).strip().lower()
+    if not cleaned:
+        return None
+    if cleaned in ROLE_TIER_SYNONYMS:
+        return ROLE_TIER_SYNONYMS[cleaned]
+    return CharacterTier(cleaned)
+
+
+def _normalize_entity_id_for_category(
+    raw_id: str,
+    category: SettingCategory,
+    *,
+    role_tier: CharacterTier | None = None,
+) -> str:
     """校验或补全实体 ID 前缀，确保符合 ``ENTITY_ID_PATTERN``。"""
     cleaned = str(raw_id).strip().lower()
     if not cleaned:
@@ -259,7 +281,11 @@ def _normalize_entity_id_for_category(raw_id: str, category: SettingCategory) ->
     slug = re.sub(r"[^a-z0-9_]+", "_", cleaned).strip("_")
     if not slug:
         raise ValueError(f"entity_id {raw_id!r} 无法规范化为合法的 ASCII 实体标识符")
-    prefix = CATEGORY_PREFIX_MAP.get(category, "other_")
+    prefix = (
+        "npc_"
+        if category == SettingCategory.CHARACTER and role_tier == CharacterTier.NPC
+        else CATEGORY_PREFIX_MAP.get(category, "other_")
+    )
     candidate = slug if slug.startswith(prefix) else f"{prefix}{slug}"
     return _ENTITY_ID_ADAPTER.validate_python(candidate)
 
@@ -290,6 +316,7 @@ def _build_setting_markdown(
     entity_id: str,
     name: str,
     category: SettingCategory,
+    role_tier: CharacterTier | None = None,
     status: EntityStatus,
     aliases: list[str],
     tags: list[str],
@@ -303,9 +330,11 @@ def _build_setting_markdown(
         "name": name,
         "aliases": aliases,
         "category": category.value,
-        "status": status.value,
-        "tags": tags,
     }
+    if category == SettingCategory.CHARACTER and role_tier is not None:
+        frontmatter["role_tier"] = role_tier.value
+    frontmatter["status"] = status.value
+    frontmatter["tags"] = tags
     sections: list[str] = [f"# {name}", "", "## [核心]", core_text.strip() or f"{name}的核心设定。"]
     if topics:
         for topic_name, topic_body in topics.items():
@@ -388,6 +417,7 @@ def create_server(book_dir: Path | str | None = None) -> FastMCP:
         entity_id: str,
         name: str,
         category: str = "character",
+        role_tier: str | None = None,
         core_text: str = "",
         topics: dict[str, str] | None = None,
         secret_text: str | None = None,
@@ -398,26 +428,63 @@ def create_server(book_dir: Path | str | None = None) -> FastMCP:
         book_dir: str | None = None,
     ) -> str:
         """新建或更新模型侧静态设定卡片（01_设定集/<分类>/<id>-<对象名>.md），
-        支持 [核心]/[专题]/[机密] 三级渐进切片并自动热同步索引。
+        支持人物二级分层（role_tier: main | npc，兼容 category="npc" 快捷方式）、
+        [核心]/[专题]/[机密] 三级渐进切片并自动热同步索引；切换 role_tier 时自动迁移目录。
 
         注意：本工具面向模型创作层（01_设定集/），写入前应确保已完成“三留三剥离”抽象提炼，
         勿混入作者随笔、备忘、具象示范场景、台词例句或动作指令清单（此类内容应留在 00_作者设定/）。
         """
         try:
             root = resolve_book_dir(book_dir, default_book_dir)
+            raw_cat_clean = str(category).strip().lower() if category is not None else "character"
+            shortcut_npc = raw_cat_clean in _NPC_CATEGORY_SYNONYMS
             cat_enum = _normalize_category(category)
+            explicit_tier = _normalize_role_tier(role_tier)
+            if explicit_tier is not None and cat_enum != SettingCategory.CHARACTER:
+                raise ValueError("仅人物分类 (character) 设定支持 role_tier 参数")
+
+            prelim_tier = (
+                explicit_tier
+                if explicit_tier is not None
+                else (CharacterTier.NPC if shortcut_npc else None)
+            )
             status_enum = _normalize_status(status)
-            norm_id = _normalize_entity_id_for_category(entity_id, cat_enum)
+            norm_id = _normalize_entity_id_for_category(
+                entity_id,
+                cat_enum,
+                role_tier=prelim_tier,
+            )
             clean_name = name.strip()
             if not clean_name:
                 raise ValueError("设定名称 name 不能为空字符串")
 
+            parser = ProgressiveParser(book_dir=root)
             existing_path = _find_existing_setting_path(root, norm_id)
+            existing_doc = (
+                parser.parse_setting_md(existing_path, book_dir=root)
+                if existing_path is not None and existing_path.is_file()
+                else None
+            )
+
+            resolved_tier: CharacterTier | None = None
+            if cat_enum == SettingCategory.CHARACTER:
+                if explicit_tier is not None:
+                    resolved_tier = explicit_tier
+                elif shortcut_npc:
+                    resolved_tier = CharacterTier.NPC
+                elif existing_doc is not None and existing_doc.category == SettingCategory.CHARACTER:
+                    resolved_tier = existing_doc.role_tier
+                elif norm_id.startswith("npc_"):
+                    resolved_tier = CharacterTier.NPC
+                else:
+                    resolved_tier = CharacterTier.MAIN
+
             target_path = resolve_setting_file(
                 root,
                 norm_id,
                 cat_enum,
                 name=clean_name,
+                role_tier=resolved_tier,
                 for_write=True,
             )
 
@@ -425,6 +492,7 @@ def create_server(book_dir: Path | str | None = None) -> FastMCP:
                 entity_id=norm_id,
                 name=clean_name,
                 category=cat_enum,
+                role_tier=resolved_tier,
                 status=status_enum,
                 aliases=list(aliases or []),
                 tags=list(tags or []),
@@ -434,14 +502,15 @@ def create_server(book_dir: Path | str | None = None) -> FastMCP:
             )
             target_path.parent.mkdir(parents=True, exist_ok=True)
             target_path.write_text(md_text, encoding="utf-8")
+            migrated_from: str | None = None
             if (
                 existing_path is not None
                 and existing_path.is_file()
                 and not existing_path.samefile(target_path)
             ):
+                migrated_from = existing_path.resolve().relative_to(root).as_posix()
                 existing_path.unlink(missing_ok=True)
 
-            parser = ProgressiveParser(book_dir=root)
             parsed_doc: SettingDoc = parser.parse_setting_md(target_path, book_dir=root)
             abstraction_warnings = lint_model_setting_doc(parsed_doc)
 
@@ -451,9 +520,15 @@ def create_server(book_dir: Path | str | None = None) -> FastMCP:
                     sync_report_dict = indexer.sync().model_dump(mode="json")
 
             rel_path = target_path.resolve().relative_to(root).as_posix()
+            tier_label = (
+                f", 层级={parsed_doc.role_tier.value}"
+                if parsed_doc.role_tier is not None
+                else ""
+            )
+            migrate_note = f"（已从 `{migrated_from}` 迁移）" if migrated_from else ""
             summary = (
                 f"✅ 已保存设定卡 `{parsed_doc.id}` ({parsed_doc.name}, "
-                f"分类={parsed_doc.category.value}) -> `{rel_path}`"
+                f"分类={parsed_doc.category.value}{tier_label}) -> `{rel_path}`{migrate_note}"
             )
             if abstraction_warnings:
                 summary += (
@@ -466,6 +541,7 @@ def create_server(book_dir: Path | str | None = None) -> FastMCP:
                     "tool": "novel_upsert_setting",
                     "action": "updated" if existing_path is not None else "created",
                     "file_path": rel_path,
+                    "migrated_from": migrated_from,
                     "setting": parsed_doc.model_dump(mode="json"),
                     "abstraction_warnings": abstraction_warnings,
                     "sync_report": sync_report_dict,
@@ -478,19 +554,28 @@ def create_server(book_dir: Path | str | None = None) -> FastMCP:
     @mcp.tool(name="novel_list_settings")
     async def novel_list_settings(
         category: str | None = None,
+        role_tier: str | None = None,
         include_archived: bool = False,
         include_secret: bool = False,
         book_dir: str | None = None,
     ) -> str:
-        """列出书库中的设定卡片清单（支持按分类与冷库归档状态过滤，默认物理隐藏 [机密] 文本）。"""
+        """列出书库中的设定卡片清单（支持按分类、角色层级 role_tier=main|npc 与冷库归档过滤，默认隐藏 [机密]）。"""
         try:
             root = resolve_book_dir(book_dir, default_book_dir)
-            cat_filter = _normalize_category(category) if category is not None and category.strip() else None
+            raw_cat_clean = category.strip().lower() if category is not None and category.strip() else ""
+            shortcut_npc = raw_cat_clean in _NPC_CATEGORY_SYNONYMS
+            cat_filter = _normalize_category(category) if raw_cat_clean else None
+            tier_filter = _normalize_role_tier(role_tier)
+            if shortcut_npc and tier_filter is None:
+                tier_filter = CharacterTier.NPC
+            if tier_filter is not None and cat_filter is not None and cat_filter != SettingCategory.CHARACTER:
+                raise ValueError("仅人物分类 (character) 设定支持按 role_tier 筛选")
 
             with SqliteIndexer(root) as indexer:
                 indexer.sync()
                 docs = indexer.list_entities(
                     category=cat_filter,
+                    role_tier=tier_filter,
                     include_archived=include_archived,
                 )
 
@@ -504,17 +589,19 @@ def create_server(book_dir: Path | str | None = None) -> FastMCP:
                 items.append(dumped)
 
             cat_label = cat_filter.value if cat_filter is not None else "all"
+            tier_label = tier_filter.value if tier_filter is not None else "all"
             return _format_response(
                 {
                     "ok": True,
                     "tool": "novel_list_settings",
                     "category": cat_label,
+                    "role_tier": tier_label,
                     "include_archived": include_archived,
                     "count": len(items),
                     "items": items,
                     "summary": (
                         f"📋 共检索到 {len(items)} 条设定记录 "
-                        f"(分类={cat_label}, 包含归档={include_archived})"
+                        f"(分类={cat_label}, 层级={tier_label}, 包含归档={include_archived})"
                     ),
                 }
             )

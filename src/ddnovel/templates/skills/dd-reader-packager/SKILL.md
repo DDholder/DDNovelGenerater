@@ -213,8 +213,8 @@ DDNovelReader 的 `.ddbook` 容器采用 **ZIP Store（Method 0 无压缩）**�
 
 1. **角色立绘体系：多装扮 × 动作差分 × 细腻表情差分（`assets/sprites/`）**：
    - **不同装扮（`outfits[]`）**：凡本章出现换装、场合变化或状态变化（如常服 `default`、礼服/晚装 `formal`、居家/睡衣 `homewear`、制服/校服 `uniform`、作战服/劲装 `combat`、雨衣/斗篷 `cloak`、战损微乱 `damaged`），必须拆分为独立服装组写入 `gallery/index.json` 的 `outfits[]`，让读者在鉴赏室与百科中收集并自由切换换装；
-   - **细腻表情差分（`expressions`）**：每名核心出场角色在本章**优先跨章复用已有表情库（全书常服通用库累计 4～8 个即可，单章仅补充确有显著情绪反差的缺失项 ≤ 2 个）**（如 `neutral` 常态、`smile` 温柔浅笑、`blush` 脸红娇羞、`tease` 狡黠调皮、`tender` 温柔含情、`surprise` 惊愕、`alert` 警觉、`angry` 嗔怒冷冽、`sad` 委屈低落、`determined` 坚定），配合对白 Soft Cue 实时切换；**次要/单章 NPC 最多 1 张常态立绘**；
-   - **动作/姿态差分（`pose` 变体立绘）**：仅在角色出现显著构图/剪影变化（如倾身靠近 `lean_close`、坐姿休憩 `sit_relax`、备战持刃 `combat_stance`、回眸转身 `turn_back`）且可跨章复用时，提案 **0～1 张大反差动作差分立绘**，严禁仅因“换个小道具/抬手微调”单独生图；
+   - **细腻表情差分（`expressions`）**：每名核心出场角色在本章**优先跨章复用已有表情库（全书常服通用库累计 4～8 个即可，单章仅补充确有显著情绪反差的缺失项 ≤ 2 个）**（如 `neutral` 常态、`smile` 温柔浅笑、`blush` 脸红娇羞、`tease` 狡黠调皮、`tender` 温柔含情、`surprise` 惊愕、`alert` 警觉、`angry` 嗔怒冷冽、`sad` 委屈低落、`determined` 坚定），配合对白 Soft Cue 实时切换；**对 `role_tier: npc` 的常驻 NPC 默认执行轻量视觉档（`novel_reader_plan_chapter` 仅自动提案 1 张基础常服立绘 `neutral` + 微徽章头像，不自动提案多表情、动作或换装差分）**；一次性龙套不做立绘；
+   - **动作/姿态差分（`pose` 变体立绘）**：仅在非 NPC 核心角色出现显著构图/剪影变化（如倾身靠近 `lean_close`、坐姿休憩 `sit_relax`、备战持刃 `combat_stance`、回眸转身 `turn_back`）且可跨章复用时，提案 **0～1 张大反差动作差分立绘**，严禁仅因“换个小道具/抬手微调”单独生图；
    - **DDNovelReader 立绘铁律规格**：**透明底 PNG/WebP（建议 `1024×1600` 或 `1200×2000`）、角色脚部贴近画布底边 `(0.5, 1.0)`、同角色同装扮的所有表情差分必须保持完全一致的画布尺寸与站位基准**；制作差分或换装时，交由 `dd-character-illustrator` 并**务必传入已有基础立绘作为参考图**锁定脸型、瞳色与发型结构。
 2. **说话人微徽章与百科档案头像（`assets/portraits/`）**：
    - 每位发言/入百科角色 1 张 `256×256`（`1:1` 方形）头像（可从立绘头部精裁或重绘），并支持随重大换装/阶段升级在 `codex.snapshots[]` 中更换不同时期的 `portrait_asset`。
@@ -238,7 +238,7 @@ DDNovelReader 的 `.ddbook` 容器采用 **ZIP Store（Method 0 无压缩）**�
 - **硬断页切场点（`hard_before` / `standalone_page`）**：场景切换、重要角色登场/换装/退场、破框 CG 独页高潮；
 - **页内软切互动点（Soft Cue）**：连续对话追光、频繁且细腻的 `sprites_upsert` 表情/动作差分切换、同构图 CG 表情差分 `crossfade` 过渡、镜头推拉特写（`zoom` / `pan` / `ken_burns_in`）与冲击震屏（`shake: "light" | "heavy_impact"`）；
 - **叙事道具卡规划**：信件（`parchment_letter`）、古碑铭文（`stone_tablet`）、系统面板（`system_hud`）、终端日志（`terminal_log`）；
-- **防剧透百科锚点规划**：本章首次解锁哪些实体/关系快照，在哪个具体 `block_id` 点亮正文微光 `entity_refs`。
+- **防剧透百科锚点规划**：本章首次解锁哪些实体/关系快照，在哪个具体 `block_id` 点亮正文微光 `entity_refs`（常驻 NPC 正常收录时空百科，并在属性与标签中自动标注 `常驻NPC`）。
 
 随后**必须向作者发起确认**（优先使用 `ask_question`），让作者选择制作档位与处理方式：
 - **旗舰精装档（推荐，效果最佳）**：按清单复用已有通用立绘库 + 仅补画有显著反差的新表情/姿态/换装 + 精选 2～4 张多维度 CG（含魅力特写 / 情感瞬间 / 主角贴贴，仅最核心 1 组配高反差差分），全部先归档至 `04_创作/插画/` 再转轻量 WebP 入包；

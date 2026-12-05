@@ -66,6 +66,7 @@ from ddnovel.core.paths import (
 from ddnovel.core.schemas import (
     BlueprintDoc,
     ChapterFactRecord,
+    CharacterTier,
     NovelConfig,
     RelationsFile,
     SettingCategory,
@@ -345,6 +346,7 @@ class ChapterCastProfile:
     dialogue_count: int
     detected_expressions: list[str]
     existing_portraits: list[str]
+    role_tier: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -3291,6 +3293,7 @@ class ReaderExporter:
                     dialogue_count=meta["dialogue_counts"].get(cid, 0),
                     detected_expressions=exprs,
                     existing_portraits=existing_files,
+                    role_tier=doc.role_tier.value if doc.role_tier is not None else None,
                 )
             )
 
@@ -3412,27 +3415,36 @@ class ReaderExporter:
         for cp in cast_profiles:
             if cp.role == "mentioned" and not cp.detected_expressions:
                 continue
+            char_doc = settings.get(cp.entity_id)
+            is_npc = (
+                char_doc is not None
+                and char_doc.category == SettingCategory.CHARACTER
+                and char_doc.role_tier == CharacterTier.NPC
+            )
             char_map = illus["char_sprites"].get(cp.entity_id, {})
             has_any_base = bool(cp.existing_portraits)
             base_path_str = cp.existing_portraits[0] if cp.existing_portraits else None
             c_text = char_context_text.get(cp.entity_id, "")
 
-            # 3.1 常规装扮 + 表情差分（核心角色保留跨章复用意识：已有 >=3 张立绘时不再凑数；次要说话人严控差分上限）
-            expr_list = list(cp.detected_expressions or ["neutral"])
-            if "neutral" not in expr_list:
-                expr_list.insert(0, "neutral")
-            for eid_rule, _elbl_rule, epat_rule in _EXPRESSION_RULES:
-                if eid_rule not in expr_list and epat_rule.search(c_text):
-                    expr_list.append(eid_rule)
-            if cp.role == "speaker":
-                non_neutral = [e for e in expr_list if e != "neutral"]
-                expr_list = ["neutral"] + (non_neutral[:1] if cp.dialogue_count >= 2 else [])
-            elif cp.role in ("pov", "featured") and len(expr_list) < 3 and len(cp.existing_portraits) < 3:
-                for extra_expr in ("smile", "blush", "tender", "determined"):
-                    if extra_expr not in expr_list:
-                        expr_list.append(extra_expr)
-                    if len(expr_list) >= 3:
-                        break
+            # 3.1 常规装扮 + 表情差分（常驻 NPC 采用轻量视觉档，默认仅提案 1 套基础常服立绘；主要角色按需差分）
+            if is_npc:
+                expr_list = ["neutral"]
+            else:
+                expr_list = list(cp.detected_expressions or ["neutral"])
+                if "neutral" not in expr_list:
+                    expr_list.insert(0, "neutral")
+                for eid_rule, _elbl_rule, epat_rule in _EXPRESSION_RULES:
+                    if eid_rule not in expr_list and epat_rule.search(c_text):
+                        expr_list.append(eid_rule)
+                if cp.role == "speaker":
+                    non_neutral = [e for e in expr_list if e != "neutral"]
+                    expr_list = ["neutral"] + (non_neutral[:1] if cp.dialogue_count >= 2 else [])
+                elif cp.role in ("pov", "featured") and len(expr_list) < 3 and len(cp.existing_portraits) < 3:
+                    for extra_expr in ("smile", "blush", "tender", "determined"):
+                        if extra_expr not in expr_list:
+                            expr_list.append(extra_expr)
+                        if len(expr_list) >= 3:
+                            break
 
             for expr in expr_list:
                 sp_asset = f"assets/sprites/{cp.entity_id}_default_{expr}.png"
@@ -3458,16 +3470,24 @@ class ReaderExporter:
                 else:
                     status = "missing"
                     ex_path = None
+                req_title = (
+                    f"常驻NPC立绘 · {cp.name}（基础常服）"
+                    if is_npc
+                    else f"角色立绘 · {cp.name}（常服·{expr_labels.get(expr, expr)}表情差分）"
+                )
+                req_reason = (
+                    f"常驻 NPC 轻量视觉档（对白 {cp.dialogue_count} 句）：默认仅建议 1 张基础立绘，不自动提案多表情/动作/换装差分"
+                    if is_npc
+                    else f"本章{cp.role}角色（对白 {cp.dialogue_count} 句），用于对白软切展现「{expr_labels.get(expr, expr)}」微表情"
+                )
                 resources.append(
                     ReaderResourceRequirement(
                         asset_path=sp_asset,
                         category="sprite",
-                        title=f"角色立绘 · {cp.name}（常服·{expr_labels.get(expr, expr)}表情差分）",
+                        title=req_title,
                         status=status,
                         recommended_size="1024x1600 透明底 PNG/WebP（脚底贴底 0.5,1.0，优先跨章复用标准表情库）",
-                        reason=(
-                            f"本章{cp.role}角色（对白 {cp.dialogue_count} 句），用于对白软切展现「{expr_labels.get(expr, expr)}」微表情"
-                        ),
+                        reason=req_reason,
                         entity_id=cp.entity_id,
                         expression=expr,
                         outfit="default",
@@ -3478,10 +3498,10 @@ class ReaderExporter:
                     )
                 )
 
-            # 3.2 动作差分立绘（仅对 pov/featured 核心角色收敛提案，单章最多 1 个显著姿态差分）
+            # 3.2 动作差分立绘（仅对非 NPC 的 pov/featured 核心角色收敛提案，单章最多 1 个显著姿态差分）
             detected_poses = (
                 [pid for pid, _plbl, pat in _POSE_RULES if pat.search(c_text)]
-                if cp.role in ("pov", "featured")
+                if (not is_npc and cp.role in ("pov", "featured"))
                 else []
             )
             for pose_id in detected_poses[:1]:
@@ -3531,10 +3551,10 @@ class ReaderExporter:
                     )
                 )
 
-            # 3.3 不同装扮差分（仅对 pov/featured 核心角色检出换装/礼服/居家服/制服/作战服/斗篷/战损）
+            # 3.3 不同装扮差分（仅对非 NPC 的 pov/featured 核心角色检出换装/礼服/居家服/制服/作战服/斗篷/战损）
             detected_outfits = (
                 [oid for oid, _olbl, pat in _OUTFIT_RULES if pat.search(c_text)]
-                if cp.role in ("pov", "featured")
+                if (not is_npc and cp.role in ("pov", "featured"))
                 else []
             )
             for outfit_id in detected_outfits[:2]:
@@ -4056,6 +4076,14 @@ class ReaderExporter:
                 else _CODEX_TYPE_DEFAULT_COLOR.get(ctype, "#A78BFA")
             )
             summary = _strip_markdown_plain(doc.core_text) or f"{doc.name}档案。"
+            attributes: dict[str, str] = {
+                "分类": doc.category.value,
+                "状态": doc.status.value,
+            }
+            if doc.category == SettingCategory.CHARACTER:
+                attributes["层级"] = (
+                    "常驻NPC" if doc.role_tier == CharacterTier.NPC else "主要角色"
+                )
             snapshot: dict[str, Any] = {
                 "unlock_at": {
                     "chapter_index": ch_idx,
@@ -4065,13 +4093,17 @@ class ReaderExporter:
                 },
                 "title": doc.name,
                 "summary": summary[:420],
-                "attributes": {
-                    "分类": doc.category.value,
-                    "状态": doc.status.value,
-                },
+                "attributes": attributes,
             }
-            if doc.tags:
-                snapshot["tags"] = [t for t in doc.tags if t.strip()]
+            codex_tags = [t for t in doc.tags if t.strip()]
+            if (
+                doc.category == SettingCategory.CHARACTER
+                and doc.role_tier == CharacterTier.NPC
+                and "常驻NPC" not in codex_tags
+            ):
+                codex_tags.append("常驻NPC")
+            if codex_tags:
+                snapshot["tags"] = codex_tags
             if eid in portraits_map:
                 snapshot["portrait_asset"] = portraits_map[eid]
 

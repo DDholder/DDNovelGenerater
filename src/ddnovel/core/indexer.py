@@ -37,6 +37,7 @@ from .paths import (
     is_characters_state_filename,
     is_factions_state_filename,
     is_facts_filename,
+    is_npc_setting_path,
     is_relations_filename,
     is_setting_root_part,
     is_state_root_part,
@@ -53,6 +54,7 @@ from .schemas import (
     ChapterWindow,
     CharacterState,
     CharacterStateFile,
+    CharacterTier,
     EntityBundle,
     EntityStatus,
     FactionState,
@@ -99,6 +101,7 @@ CREATE TABLE IF NOT EXISTS entities (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     category TEXT NOT NULL,
+    role_tier TEXT,
     status TEXT NOT NULL,
     is_archived INTEGER NOT NULL DEFAULT 0,
     updated_at_ch INTEGER NOT NULL DEFAULT 0,
@@ -110,6 +113,7 @@ CREATE TABLE IF NOT EXISTS entities (
     tags_json TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS idx_entities_category ON entities(category);
+CREATE INDEX IF NOT EXISTS idx_entities_role_tier ON entities(role_tier);
 CREATE INDEX IF NOT EXISTS idx_entities_is_archived ON entities(is_archived);
 CREATE INDEX IF NOT EXISTS idx_entities_file_path ON entities(file_path);
 CREATE INDEX IF NOT EXISTS idx_entities_state_file ON entities(state_file);
@@ -401,6 +405,20 @@ class SqliteIndexer:
         cols = {row[1] for row in cursor.fetchall()}
         if cols and "state_file" not in cols:
             conn.execute("ALTER TABLE entities ADD COLUMN state_file TEXT")
+        if cols and "role_tier" not in cols:
+            conn.execute("ALTER TABLE entities ADD COLUMN role_tier TEXT")
+            conn.execute(
+                """
+                UPDATE entities
+                SET role_tier = CASE
+                    WHEN lower(replace(file_path, '\\', '/')) LIKE '%/npc/%'
+                      OR lower(replace(file_path, '\\', '/')) LIKE '%/npcs/%'
+                      OR lower(id) LIKE 'npc\\_%' ESCAPE '\\' THEN 'npc'
+                    ELSE 'main'
+                END
+                WHERE category = 'character' AND role_tier IS NULL
+                """
+            )
         fh_cursor = conn.execute("PRAGMA table_info(file_hashes)")
         fh_cols = {row[1] for row in fh_cursor.fetchall()}
         if fh_cols:
@@ -740,16 +758,18 @@ class SqliteIndexer:
 
         is_archived = 1 if doc.status in (EntityStatus.DECEASED, EntityStatus.RETIRED) else 0
         tags_json = json.dumps(doc.tags or [], ensure_ascii=False)
+        role_tier_val = doc.role_tier.value if doc.role_tier is not None else None
 
         conn.execute(
             """
             INSERT INTO entities (
-                id, name, category, status, is_archived,
+                id, name, category, role_tier, status, is_archived,
                 updated_at_ch, file_path, core_text, secret_text, tags_json
-            ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 category = excluded.category,
+                role_tier = excluded.role_tier,
                 status = excluded.status,
                 file_path = excluded.file_path,
                 core_text = excluded.core_text,
@@ -765,6 +785,7 @@ class SqliteIndexer:
                 doc.id,
                 doc.name,
                 doc.category.value,
+                role_tier_val,
                 doc.status.value,
                 is_archived,
                 rel_path,
@@ -938,13 +959,15 @@ class SqliteIndexer:
                     ):
                         continue
                 state_json = c_state.model_dump_json()
+                default_tier = "npc" if eid.lower().startswith("npc_") else "main"
                 conn.execute(
                     """
                     INSERT INTO entities (
-                        id, name, category, status, is_archived,
+                        id, name, category, role_tier, status, is_archived,
                         updated_at_ch, file_path, core_text, state_yaml_json, state_file
-                    ) VALUES (?, ?, 'character', 'active', ?, ?, ?, '', ?, ?)
+                    ) VALUES (?, ?, 'character', ?, 'active', ?, ?, ?, '', ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
+                        role_tier = COALESCE(entities.role_tier, excluded.role_tier),
                         state_yaml_json = excluded.state_yaml_json,
                         state_file = excluded.state_file,
                         updated_at_ch = excluded.updated_at_ch,
@@ -961,7 +984,16 @@ class SqliteIndexer:
                             ELSE 0
                         END
                     """,
-                    (eid, eid, archived_flag, c_state.updated_at_ch, rel_path, state_json, rel_path),
+                    (
+                        eid,
+                        eid,
+                        default_tier,
+                        archived_flag,
+                        c_state.updated_at_ch,
+                        rel_path,
+                        state_json,
+                        rel_path,
+                    ),
                 )
                 conn.execute(
                     """
@@ -1277,7 +1309,7 @@ class SqliteIndexer:
         eid = str(entity_id).strip()
         row = conn.execute(
             """
-            SELECT id, name, category, status, is_archived, updated_at_ch,
+            SELECT id, name, category, role_tier, status, is_archived, updated_at_ch,
                    file_path, core_text, secret_text, state_yaml_json, tags_json
             FROM entities
             WHERE id = ?
@@ -1292,6 +1324,7 @@ class SqliteIndexer:
             e_id,
             name,
             category_str,
+            role_tier_str,
             status_str,
             is_archived_int,
             _updated_at_ch,
@@ -1317,11 +1350,22 @@ class SqliteIndexer:
         tags = json.loads(tags_json) if tags_json else []
         category = SettingCategory(category_str)
         status = EntityStatus(status_str)
+        role_tier: CharacterTier | None = None
+        if category == SettingCategory.CHARACTER:
+            if role_tier_str:
+                role_tier = CharacterTier(role_tier_str)
+            else:
+                role_tier = (
+                    CharacterTier.NPC
+                    if (is_npc_setting_path(file_path) or e_id.lower().startswith("npc_"))
+                    else CharacterTier.MAIN
+                )
 
         setting = SettingDoc(
             id=e_id,
             name=name,
             category=category,
+            role_tier=role_tier,
             aliases=aliases,
             status=status,
             tags=tags,
@@ -1385,9 +1429,10 @@ class SqliteIndexer:
         self,
         category: SettingCategory | str | None = None,
         *,
+        role_tier: CharacterTier | str | None = None,
         include_archived: bool = True,
     ) -> list[SettingDoc]:
-        """列出符合分类与归档状态条件的实体设定列表。"""
+        """列出符合分类、角色层级与归档状态条件的实体设定列表。"""
         conn = self._ensure_connected()
         conditions = []
         params: list[Any] = []
@@ -1396,6 +1441,20 @@ class SqliteIndexer:
             cat_str = category.value if isinstance(category, SettingCategory) else str(category)
             conditions.append("category = ?")
             params.append(cat_str)
+
+        if role_tier is not None:
+            tier_enum = (
+                role_tier
+                if isinstance(role_tier, CharacterTier)
+                else CharacterTier(str(role_tier).strip().lower())
+            )
+            if category is None:
+                conditions.append("category = ?")
+                params.append(SettingCategory.CHARACTER.value)
+            if tier_enum == CharacterTier.NPC:
+                conditions.append("role_tier = 'npc'")
+            else:
+                conditions.append("(role_tier = 'main' OR role_tier IS NULL)")
 
         if not include_archived:
             conditions.append("is_archived = 0")

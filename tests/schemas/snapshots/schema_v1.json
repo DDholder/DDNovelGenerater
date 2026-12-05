@@ -1088,6 +1088,15 @@
           "title": "CharacterState",
           "type": "object"
         },
+        "CharacterTier": {
+          "description": "人物设定层级（仅适用于 ``SettingCategory.CHARACTER``）。",
+          "enum": [
+            "main",
+            "npc"
+          ],
+          "title": "CharacterTier",
+          "type": "string"
+        },
         "EntityStatus": {
           "description": "设定实体/势力生命周期状态（势力覆灭统一归入 retired）。",
           "enum": [
@@ -1227,6 +1236,17 @@
               "minLength": 1,
               "title": "Name",
               "type": "string"
+            },
+            "role_tier": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CharacterTier"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             },
             "secret_text": {
               "anyOf": [
@@ -2941,6 +2961,15 @@
     },
     "SettingDoc": {
       "$defs": {
+        "CharacterTier": {
+          "description": "人物设定层级（仅适用于 ``SettingCategory.CHARACTER``）。",
+          "enum": [
+            "main",
+            "npc"
+          ],
+          "title": "CharacterTier",
+          "type": "string"
+        },
         "EntityStatus": {
           "description": "设定实体/势力生命周期状态（势力覆灭统一归入 retired）。",
           "enum": [
@@ -2999,6 +3028,17 @@
           "title": "Name",
           "type": "string"
         },
+        "role_tier": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CharacterTier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "secret_text": {
           "anyOf": [
             {
@@ -3041,6 +3081,15 @@
     },
     "SettingFrontmatter": {
       "$defs": {
+        "CharacterTier": {
+          "description": "人物设定层级（仅适用于 ``SettingCategory.CHARACTER``）。",
+          "enum": [
+            "main",
+            "npc"
+          ],
+          "title": "CharacterTier",
+          "type": "string"
+        },
         "EntityStatus": {
           "description": "设定实体/势力生命周期状态（势力覆灭统一归入 retired）。",
           "enum": [
@@ -3111,6 +3160,17 @@
           ],
           "default": null,
           "title": "Name"
+        },
+        "role_tier": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CharacterTier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "status": {
           "$ref": "#/$defs/EntityStatus",

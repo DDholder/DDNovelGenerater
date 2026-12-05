@@ -78,12 +78,20 @@ def _make_entity_ref(entity_id: str, entities: dict[str, dict[str, Any]]) -> dic
             "id": entity_id,
             "name": entry["name"],
             "category": entry["category"],
+            "role_tier": entry.get("role_tier"),
             "has_setting": True,
         }
+    cat = _infer_category_from_id(entity_id)
+    inferred_tier = (
+        ("npc" if entity_id.lower().startswith("npc_") else "main")
+        if cat == SettingCategory.CHARACTER.value
+        else None
+    )
     return {
         "id": entity_id,
         "name": entity_id,
-        "category": _infer_category_from_id(entity_id),
+        "category": cat,
+        "role_tier": inferred_tier,
         "has_setting": False,
     }
 
@@ -320,6 +328,7 @@ def build_dashboard_snapshot(book_dir: Path | str) -> dict[str, Any]:
                 "id": doc.id,
                 "name": doc.name,
                 "category": doc.category.value,
+                "role_tier": doc.role_tier.value if doc.role_tier is not None else None,
                 "status": doc.status.value,
                 "aliases": list(doc.aliases),
                 "tags": list(doc.tags),
@@ -347,10 +356,16 @@ def build_dashboard_snapshot(book_dir: Path | str) -> dict[str, Any]:
         seen_chars.add(eid)
         ent = entities.get(eid)
         loc_ref = _make_entity_ref(st.location, entities) if st.location else None
+        role_tier = (
+            ent.get("role_tier")
+            if ent and ent.get("role_tier")
+            else ("npc" if eid.lower().startswith("npc_") else "main")
+        )
         characters.append(
             {
                 "id": eid,
                 "name": ent["name"] if ent else eid,
+                "role_tier": role_tier,
                 "aliases": ent["aliases"] if ent else [],
                 "tags": ent["tags"] if ent else [],
                 "setting_status": ent["status"] if ent else ("retired" if is_arch else "active"),
@@ -377,10 +392,12 @@ def build_dashboard_snapshot(book_dir: Path | str) -> dict[str, Any]:
 
     for eid, ent in entities.items():
         if ent["category"] == SettingCategory.CHARACTER.value and eid not in seen_chars:
+            role_tier = ent.get("role_tier") or ("npc" if eid.lower().startswith("npc_") else "main")
             characters.append(
                 {
                     "id": eid,
                     "name": ent["name"],
+                    "role_tier": role_tier,
                     "aliases": ent["aliases"],
                     "tags": ent["tags"],
                     "setting_status": ent["status"],
@@ -400,7 +417,7 @@ def build_dashboard_snapshot(book_dir: Path | str) -> dict[str, Any]:
                     "file_path": ent["file_path"],
                 }
             )
-    characters.sort(key=lambda c: (c["is_archived"], not c["has_state"], c["id"]))
+    characters.sort(key=lambda c: (c["is_archived"], c["role_tier"] == "npc", not c["has_state"], c["id"]))
 
     # 4. 合并势力状态（当前 + 归档 + 仅静态设定卡）
     fac_state_map = _load_faction_states(
@@ -590,6 +607,8 @@ def build_dashboard_snapshot(book_dir: Path | str) -> dict[str, Any]:
 
     # 8. 汇总统计信息
     active_characters_count = sum(1 for c in characters if not c["is_archived"] and c["has_state"])
+    characters_main_count = sum(1 for c in characters if c.get("role_tier") != "npc")
+    characters_npc_count = sum(1 for c in characters if c.get("role_tier") == "npc")
     active_factions_count = sum(1 for f in factions if not f["is_archived"] and f["has_state"])
     valid_relations_count = sum(1 for r in relations if r["is_currently_valid"])
     open_threads_count = sum(
@@ -603,6 +622,8 @@ def build_dashboard_snapshot(book_dir: Path | str) -> dict[str, Any]:
         "entities_total": len(entities),
         "characters_total": len(characters),
         "characters_active": active_characters_count,
+        "characters_main": characters_main_count,
+        "characters_npc": characters_npc_count,
         "factions_total": len(factions),
         "factions_active": active_factions_count,
         "relations_total": len(relations),

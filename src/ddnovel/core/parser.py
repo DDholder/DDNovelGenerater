@@ -17,13 +17,14 @@ from typing import Any, Final
 
 import yaml
 
-from ddnovel.core.paths import extract_clean_title
+from ddnovel.core.paths import extract_clean_title, is_npc_setting_path
 from ddnovel.core.schemas._base import (
     ARC_ID_PATTERN,
     ENTITY_ID_PATTERN,
     ID_PREFIX_CATEGORY,
     THREAD_ID_PATTERN,
     VOLUME_ID_PATTERN,
+    CharacterTier,
     EntityStatus,
     SettingCategory,
     ThreadAction,
@@ -135,6 +136,10 @@ CATEGORY_SYNONYMS: Final[dict[str, SettingCategory]] = {
     "角色": SettingCategory.CHARACTER,
     "主角": SettingCategory.CHARACTER,
     "配角": SettingCategory.CHARACTER,
+    "npc": SettingCategory.CHARACTER,
+    "npcs": SettingCategory.CHARACTER,
+    "常驻npc": SettingCategory.CHARACTER,
+    "重要npc": SettingCategory.CHARACTER,
     # Geography
     "geography": SettingCategory.GEOGRAPHY,
     "location": SettingCategory.GEOGRAPHY,
@@ -212,6 +217,29 @@ CATEGORY_SYNONYMS: Final[dict[str, SettingCategory]] = {
 }
 
 CATEGORY_CHINESE_MAP: Final[dict[str, SettingCategory]] = CATEGORY_SYNONYMS
+
+_NPC_CATEGORY_SYNONYMS: Final[frozenset[str]] = frozenset(
+    {"npc", "npcs", "常驻npc", "重要npc"}
+)
+
+ROLE_TIER_SYNONYMS: Final[dict[str, CharacterTier]] = {
+    "main": CharacterTier.MAIN,
+    "major": CharacterTier.MAIN,
+    "protagonist": CharacterTier.MAIN,
+    "lead": CharacterTier.MAIN,
+    "主角": CharacterTier.MAIN,
+    "主要": CharacterTier.MAIN,
+    "主要角色": CharacterTier.MAIN,
+    "核心角色": CharacterTier.MAIN,
+    "npc": CharacterTier.NPC,
+    "npcs": CharacterTier.NPC,
+    "minor": CharacterTier.NPC,
+    "recurring": CharacterTier.NPC,
+    "常驻npc": CharacterTier.NPC,
+    "重要npc": CharacterTier.NPC,
+    "次要角色": CharacterTier.NPC,
+    "功能角色": CharacterTier.NPC,
+}
 
 THREAD_ACTION_MAP: Final[dict[str, ThreadAction]] = {
     "plant": ThreadAction.PLANT,
@@ -337,7 +365,7 @@ RE_TITLE_CONTENT: Final[re.Pattern[str]] = re.compile(
 )
 
 RE_SEC_CHAR: Final[re.Pattern[str]] = re.compile(
-    r"^(?:出场人物|出场角色|登场人物|登场角色|出场人员|Characters?)(?:清单|列表|表)?$",
+    r"^(?:出场人物|出场角色|登场人物|登场角色|出场人员|出场NPC|登场NPC|常驻NPC|Characters?|NPCs?)(?:清单|列表|表)?$",
     re.I,
 )
 RE_SEC_LOC: Final[re.Pattern[str]] = re.compile(
@@ -655,9 +683,15 @@ def _normalize_entity_id(
     raw_id: Any,
     fallback_stem: str,
     category: SettingCategory,
+    *,
+    role_tier: CharacterTier | None = None,
 ) -> str:
     """确保实体 ID 严格符合 ``ENTITY_ID_PATTERN``（下划线分段的小写英数标识符）。"""
-    prefix = CATEGORY_PREFIX_MAP.get(category, "other_")
+    prefix = (
+        "npc_"
+        if category == SettingCategory.CHARACTER and role_tier == CharacterTier.NPC
+        else CATEGORY_PREFIX_MAP.get(category, "other_")
+    )
     if raw_id is not None and str(raw_id).strip():
         cand = str(raw_id).strip().lower()
         if re.match(ENTITY_ID_PATTERN, cand):
@@ -726,6 +760,39 @@ def _infer_category(
             return CATEGORY_SYNONYMS[part]
 
     return SettingCategory.OTHER
+
+
+def _infer_role_tier(
+    raw_role_tier: Any,
+    raw_category: Any,
+    entity_id_hint: str | None,
+    path: Path,
+    category: SettingCategory,
+) -> CharacterTier | None:
+    """仅针对人物设定推断角色层级（``main`` / ``npc``）。"""
+    if category != SettingCategory.CHARACTER:
+        return None
+
+    if raw_role_tier is not None and str(raw_role_tier).strip():
+        cand = str(raw_role_tier).strip().lower()
+        if cand in ROLE_TIER_SYNONYMS:
+            return ROLE_TIER_SYNONYMS[cand]
+        try:
+            return CharacterTier(cand)
+        except ValueError:
+            pass
+
+    if raw_category is not None and str(raw_category).strip().lower() in _NPC_CATEGORY_SYNONYMS:
+        return CharacterTier.NPC
+
+    if is_npc_setting_path(path):
+        return CharacterTier.NPC
+
+    for hint in (entity_id_hint, path.stem):
+        if hint and str(hint).strip().lower().startswith("npc_"):
+            return CharacterTier.NPC
+
+    return CharacterTier.MAIN
 
 
 RE_RESERVED_HEADING_NAMES: Final[set[str]] = {
@@ -1108,7 +1175,24 @@ class ProgressiveParser:
         blocks = split_progressive_blocks(raw_text)
 
         category = _infer_category(fm_dict.get("category"), fm_dict.get("id"), target_path)
-        entity_id = _normalize_entity_id(fm_dict.get("id"), target_path.stem, category)
+        raw_role_tier = (
+            fm_dict.get("role_tier")
+            or fm_dict.get("tier")
+            or fm_dict.get("character_tier")
+        )
+        role_tier = _infer_role_tier(
+            raw_role_tier,
+            fm_dict.get("category"),
+            fm_dict.get("id"),
+            target_path,
+            category,
+        )
+        entity_id = _normalize_entity_id(
+            fm_dict.get("id"),
+            target_path.stem,
+            category,
+            role_tier=role_tier,
+        )
         name = _infer_name(fm_dict.get("name"), body, target_path, entity_id, category)
 
         raw_status = fm_dict.get("status")
@@ -1146,6 +1230,9 @@ class ProgressiveParser:
             "id",
             "name",
             "category",
+            "role_tier",
+            "tier",
+            "character_tier",
             "aliases",
             "status",
             "tags",
@@ -1160,6 +1247,7 @@ class ProgressiveParser:
             id=entity_id,
             name=name,
             category=category,
+            role_tier=role_tier,
             aliases=aliases,
             status=status,
             tags=tags,
@@ -1400,7 +1488,7 @@ class ProgressiveParser:
                     factions.append(tok)
                 elif tok.startswith("item_"):
                     items.append(tok)
-                elif tok.startswith("char_"):
+                elif tok.startswith(("char_", "npc_")):
                     characters.append(tok)
                 else:
                     if default_target == "loc":
@@ -1416,6 +1504,7 @@ class ProgressiveParser:
         if isinstance(raw_cast, dict):
             for k_sub, t_tgt in [
                 ("characters", "char"),
+                ("npcs", "npc"),
                 ("locations", "loc"),
                 ("factions", "fac"),
                 ("items", "item"),
@@ -1425,10 +1514,10 @@ class ProgressiveParser:
                     for item in v:
                         if item is not None:
                             toks = _extract_entity_tokens_from_line(str(item), f"{t_tgt}_")
-                            _route_entity_tokens(toks, t_tgt)
+                            _route_entity_tokens(toks, "char" if t_tgt == "npc" else t_tgt)
                 elif isinstance(v, str) and v.strip():
                     toks = _extract_entity_tokens_from_line(v.strip(), f"{t_tgt}_")
-                    _route_entity_tokens(toks, t_tgt)
+                    _route_entity_tokens(toks, "char" if t_tgt == "npc" else t_tgt)
         elif isinstance(raw_cast, list):
             for itm in raw_cast:
                 if itm is not None:
@@ -1440,6 +1529,7 @@ class ProgressiveParser:
 
         for cat_key, t_tgt in [
             ("characters", "char"),
+            ("npcs", "npc"),
             ("locations", "loc"),
             ("factions", "fac"),
             ("items", "item"),
@@ -1449,10 +1539,10 @@ class ProgressiveParser:
                 for v_itm in val:
                     if v_itm is not None:
                         toks = _extract_entity_tokens_from_line(str(v_itm), f"{t_tgt}_")
-                        _route_entity_tokens(toks, t_tgt)
+                        _route_entity_tokens(toks, "char" if t_tgt == "npc" else t_tgt)
             elif isinstance(val, str) and val.strip():
                 toks = _extract_entity_tokens_from_line(val.strip(), f"{t_tgt}_")
-                _route_entity_tokens(toks, t_tgt)
+                _route_entity_tokens(toks, "char" if t_tgt == "npc" else t_tgt)
 
         # 5. 伏笔引用 (threads)
         raw_threads = fm_dict.get("threads") or fm_dict.get("thread") or []
@@ -1743,7 +1833,7 @@ class ProgressiveParser:
 
             # 正文出场名单提取
             m_cast_line = re.match(
-                r"^(?:出场|登场|涉及)(?:角色|人物|人员|地点|场景|势力|门派|物品|道具|实体)?\s*[:：]\s*(.+)$",
+                r"^(?:出场|登场|涉及)(?:角色|人物|人员|常驻NPC|NPC|地点|场景|势力|门派|物品|道具|实体)?\s*[:：]\s*(.+)$",
                 stripped,
                 re.IGNORECASE,
             )
@@ -1756,6 +1846,8 @@ class ProgressiveParser:
                     _route_entity_tokens(_extract_entity_tokens_from_line(content_val, "fac_"), "fac")
                 elif any(w in stripped for w in ("物品", "道具")):
                     _route_entity_tokens(_extract_entity_tokens_from_line(content_val, "item_"), "item")
+                elif "npc" in stripped.lower():
+                    _route_entity_tokens(_extract_entity_tokens_from_line(content_val, "npc_"), "char")
                 else:
                     _route_entity_tokens(_extract_entity_tokens_from_line(content_val, "char_"), "char")
 
@@ -1968,6 +2060,7 @@ class ProgressiveParser:
             "pov",
             "cast",
             "characters",
+            "npcs",
             "locations",
             "factions",
             "items",
@@ -2032,6 +2125,7 @@ _LINT_PRESET_ACTION_RE: Final[re.Pattern[str]] = re.compile(
 )
 _LINT_CJK_CHAR_RE: Final[re.Pattern[str]] = re.compile(r"[\u4e00-\u9fff]")
 _CORE_OVERWEIGHT_TOKEN_LIMIT: Final[int] = 650
+_NPC_CORE_OVERWEIGHT_TOKEN_LIMIT: Final[int] = 300
 
 
 def _is_spoken_dialogue_quote(quote_text: str) -> bool:
@@ -2101,7 +2195,13 @@ def lint_model_setting_doc(doc: SettingDoc) -> list[str]:
             )
 
     core_tokens = estimate_tokens(doc.core_text)
-    if core_tokens > _CORE_OVERWEIGHT_TOKEN_LIMIT:
+    if doc.category == SettingCategory.CHARACTER and doc.role_tier == CharacterTier.NPC:
+        if core_tokens > _NPC_CORE_OVERWEIGHT_TOKEN_LIMIT:
+            warnings.append(
+                f"NPC [核心] 区块估算约 {core_tokens} Tokens（建议 <= {_NPC_CORE_OVERWEIGHT_TOKEN_LIMIT}，约 60~150 字），"
+                "建议精简为职能定位与关键辨识特征，复杂细节拆入 `[专题]` 或考虑升格为主要角色。"
+            )
+    elif core_tokens > _CORE_OVERWEIGHT_TOKEN_LIMIT:
         warnings.append(
             f"[核心] 区块估算约 {core_tokens} Tokens（建议 <= {_CORE_OVERWEIGHT_TOKEN_LIMIT}），"
             "建议精简为客观本底与核心机制，次要细节拆入 `[专题]` 或移回 `00_作者设定/`。"

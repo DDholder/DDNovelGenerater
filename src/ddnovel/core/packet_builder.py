@@ -44,6 +44,7 @@ from .schemas import (
     ArcDoc,
     BlueprintDoc,
     CharacterState,
+    CharacterTier,
     EntityBundle,
     EntityStatus,
     FactionState,
@@ -1190,17 +1191,47 @@ class PacketBuilder:
         if bp.pov is not None:
             _push_eid(bp.pov, 95)
         for cid in bp.cast.characters:
-            _push_eid(cid, 85)
+            c_bundle = ctx.bundles.get(cid)
+            is_npc = (
+                c_bundle is not None
+                and c_bundle.setting.category == SettingCategory.CHARACTER
+                and c_bundle.setting.role_tier == CharacterTier.NPC
+            )
+            _push_eid(cid, 70 if is_npc else 85)
         for fid in bp.cast.factions:
             _push_eid(fid, 65)
         for iid in bp.cast.items:
             _push_eid(iid, 65)
         for eid in ctx.explicit_ids:
-            _push_eid(eid, 65)
+            e_bundle = ctx.bundles.get(eid)
+            is_npc = (
+                e_bundle is not None
+                and e_bundle.setting.category == SettingCategory.CHARACTER
+                and e_bundle.setting.role_tier == CharacterTier.NPC
+            )
+            _push_eid(eid, 70 if is_npc else 65)
         for eid in ctx.sniffed_ids:
-            _push_eid(eid, 50)
+            s_bundle = ctx.bundles.get(eid)
+            is_npc = (
+                s_bundle is not None
+                and s_bundle.setting.category == SettingCategory.CHARACTER
+                and s_bundle.setting.role_tier == CharacterTier.NPC
+            )
+            _push_eid(eid, 45 if is_npc else 50)
 
+        primary_eids: list[tuple[str, int]] = []
+        npc_eids: list[tuple[str, int]] = []
         for eid, prio in ordered_eids:
+            bundle = ctx.bundles[eid]
+            if (
+                bundle.setting.category == SettingCategory.CHARACTER
+                and bundle.setting.role_tier == CharacterTier.NPC
+            ):
+                npc_eids.append((eid, prio))
+            else:
+                primary_eids.append((eid, prio))
+
+        for eid, prio in primary_eids:
             bundle = ctx.bundles[eid]
             rendered = self._render_entity_entry(bundle, ctx=ctx)
             if rendered:
@@ -1208,6 +1239,21 @@ class PacketBuilder:
                     _SlotItem(
                         group="entities",
                         label=f"实体:{bundle.setting.name}({eid})",
+                        content=rendered,
+                        priority=prio,
+                        order=order,
+                    )
+                )
+                order += 1
+
+        for eid, prio in npc_eids:
+            bundle = ctx.bundles[eid]
+            rendered = self._render_entity_entry(bundle, ctx=ctx)
+            if rendered:
+                items.append(
+                    _SlotItem(
+                        group="npcs",
+                        label=f"NPC:{bundle.setting.name}({eid})",
                         content=rendered,
                         priority=prio,
                         order=order,
@@ -1298,7 +1344,12 @@ class PacketBuilder:
         ]
         alias_suffix = f"（又名：{'、'.join(safe_aliases)}）" if safe_aliases else ""
 
-        lines: list[str] = [f"#### {setting.name}{alias_suffix} (`{setting.id}`)"]
+        is_npc = (
+            setting.category == SettingCategory.CHARACTER
+            and setting.role_tier == CharacterTier.NPC
+        )
+        prefix = "[NPC] " if is_npc else ""
+        lines: list[str] = [f"#### {prefix}{setting.name}{alias_suffix} (`{setting.id}`)"]
         if setting.core_text.strip():
             lines.append(setting.core_text.strip())
 
@@ -1834,6 +1885,8 @@ class PacketBuilder:
                 blocks.append("### 世界观、地理与规则切片")
             elif it.group == "entities" and current_group != "entities":
                 blocks.append("### 本章出场角色、势力与关键道具")
+            elif it.group == "npcs" and current_group != "npcs":
+                blocks.append("### 出场常驻 NPC")
             elif it.group == "relations" and current_group != "relations":
                 blocks.append("### 当前章有效双时态关系边")
             elif it.group == "recent_summaries" and current_group != "recent_summaries":
