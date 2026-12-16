@@ -1,7 +1,7 @@
 ---
 name: dd-scene-cg-illustrator
 description: "DDNovelGenerater 场景 CG 与角色魅力特写画师（Scene CG Illustrator）专项技能：针对作者指定的章节读取正文（定稿/草稿）与出场实体设定，先围绕四大高表现力维度（角色魅力特写、细腻情感瞬间、主角贴贴亲密互动、剧情高潮名场面）精选 2~4 个候选 CG 呈报给用户确认（强制人工确认门禁，宁缺毋滥），待用户勾选或微调确认后，结合已有角色立绘保持外观一致，严格套用轻小说/游戏剧情 CG 画风规范绘制高清场景 CG、大反差 CG 表情差分、可跨章复用的纯场景背景与封面横幅，并归档至项目 04_创作/插画/。"
-version: "0.1.0"
+version: "0.2.0"
 license: MIT
 compatibility:
   - opencode

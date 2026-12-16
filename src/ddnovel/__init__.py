@@ -4,11 +4,6 @@
 对外提供 Python CLI (``ddnovel``) + MCP Server (``ddnovel-mcp``) + 多角色 Skills。
 """
 
-from importlib.metadata import PackageNotFoundError, version
-
-try:
-    __version__ = version("ddnovel")
-except PackageNotFoundError:  # 源码直接运行、未安装时
-    __version__ = "0.0.0+local"
+__version__ = "0.2.0"
 
 __all__ = ["__version__"]

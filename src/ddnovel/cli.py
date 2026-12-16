@@ -2493,6 +2493,12 @@ def chapter_promote_cmd(
             dry_run=dry_run,
             run_audit=False,
         )
+        chapter_rel = res.draft_path if res.dry_run else res.manuscript_path
+        chapter_file = bdir / chapter_rel
+        chapter_text = (
+            chapter_file.read_text(encoding="utf-8") if chapter_file.is_file() else None
+        )
+        cues = lm.inspect_chapter_setting_cues(chapter, chapter_text=chapter_text)
 
     cleaned_str = (
         "\n".join(f"  - {p}" for p in res.cleaned_paths)
@@ -2510,6 +2516,42 @@ def chapter_promote_cmd(
             border_style="green",
         )
     )
+    if cues.get("requires_user_confirmation"):
+        cue_lines: list[str] = []
+        involved = cues.get("involved_entities") or []
+        if involved:
+            involved_str = "、".join(
+                f"{item['name']}({item['entity_id']})" for item in involved
+            )
+            cue_lines.append(f"[bold]本章涉及设定 ({len(involved)}):[/] {involved_str}")
+        unlocked = cues.get("unlocked_secret_entities") or []
+        if unlocked:
+            unlocked_str = "、".join(
+                f"{item.get('name') or item['entity_id']}({item['entity_id']})"
+                for item in unlocked
+            )
+            cue_lines.append(f"[bold]本章解锁机密:[/] {unlocked_str}")
+        missing = cues.get("missing_setting_ids") or []
+        if missing:
+            cue_lines.append(f"[bold yellow]蓝图引用但未建卡 ID:[/] {', '.join(missing)}")
+        freq_npcs = cues.get("frequent_npcs_for_promotion") or []
+        if freq_npcs:
+            npc_str = "、".join(
+                f"{item['name']}({item['entity_id']}, {item['appearance_chapters']}章)"
+                for item in freq_npcs
+            )
+            cue_lines.append(f"[bold magenta]高频 NPC 升格建议:[/] {npc_str}")
+        checklist = cues.get("review_checklist") or []
+        if checklist:
+            cue_lines.append("[bold]审校核对清单:[/]")
+            cue_lines.extend(f"  - {item}" for item in checklist)
+        console.print(
+            Panel(
+                "\n".join(cue_lines),
+                title="设定演进与新增审校线索 (请确认后应用)",
+                border_style="yellow",
+            )
+        )
 
 
 @chapter_app.command(

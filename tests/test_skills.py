@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 import yaml
 
+from ddnovel import __version__
 from ddnovel.core.schemas import HostKind
 from ddnovel.templates import SKILL_ROLES, ProjectInitializer, init_book
 
@@ -629,3 +630,40 @@ def test_npc_layer_documented_across_relevant_skills_and_rules():
         tmpl_text = (TEMPLATES_SKILLS_DIR.parent / "host_configs" / tmpl_name).read_text(encoding="utf-8")
         assert "01_设定集/人物/NPC" in tmpl_text
         assert "role_tier: npc" in tmpl_text
+
+
+
+def test_setting_evolution_requires_user_confirmation_gate() -> None:
+    """确认技能规范与宿主规则均要求定稿识别设定演进/新增时先询问用户确认。"""
+    _, curator_body = _parse_skill_markdown(TEMPLATES_SKILLS_DIR / "dd-state-curator" / "SKILL.md")
+    for token in ("setting_review_cues", "第N章起", "询问用户", "禁止静默覆盖"):
+        assert token in curator_body
+
+    _, architect_body = _parse_skill_markdown(
+        TEMPLATES_SKILLS_DIR / "dd-setting-architect" / "SKILL.md"
+    )
+    for token in ("情况 A2", "第N章起", "询问用户", "严禁未经用户明确确认静默覆写"):
+        assert token in architect_body
+
+    for tmpl_name in ("antigravity.rules.md.tmpl", "codex.rules.md.tmpl"):
+        tmpl_text = (TEMPLATES_SKILLS_DIR.parent / "host_configs" / tmpl_name).read_text(
+            encoding="utf-8"
+        )
+        for token in ("setting_review_cues", "第N章起", "询问用户"):
+            assert token in tmpl_text
+
+
+
+def test_skills_and_host_templates_expose_current_version() -> None:
+    """验证全部 SKILL.md 版本号与宿主编排规则模板的版本占位及查询提示一致。"""
+    assert __version__ != "0.1.0"
+    for role in EXPECTED_ROLES:
+        fm, _ = _parse_skill_markdown(ROOT_SKILLS_DIR / role / "SKILL.md")
+        assert fm.get("version") == __version__
+
+    for tmpl_name in ("antigravity.rules.md.tmpl", "codex.rules.md.tmpl"):
+        tmpl_text = (TEMPLATES_SKILLS_DIR.parent / "host_configs" / tmpl_name).read_text(
+            encoding="utf-8"
+        )
+        assert "{version}" in tmpl_text
+        assert "novel_get_version" in tmpl_text

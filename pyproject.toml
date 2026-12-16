@@ -1,6 +1,6 @@
 [project]
 name = "ddnovel"
-version = "0.1.0"
+dynamic = ["version"]
 description = "DDNovelGenerater: 与书库解耦、一引擎驱动多本书的长篇小说创作工程底座 (CLI + MCP + Skills)"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -44,6 +44,9 @@ dev = [
 [build-system]
 requires = ["hatchling>=1.25"]
 build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/ddnovel/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ddnovel"]

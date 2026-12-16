@@ -1,7 +1,7 @@
 ---
 name: dd-reader-packager
 description: "DDNovelGenerater 伴读作品包导演与打包师（Reader Packager & Stage Director）专项技能：对接 DDNovelReader (.ddbook / .ddpatch Protocol v1.0) 及其 ddnovel-reader MCP 与校验打包工具，支持（1）将当前全书全部章节、防剧透设定与已有插画一键导出打包为合规作品包，以及（2）以旗舰视觉小说/Galgame 级美术密度单独设计指定一章的 2.5D 伴读演出脚本，动工前先提出丰富视觉资源需求清单（多角色立绘、动作差分、细腻表情差分、不同装扮、微徽章头像、场景背景变体，以及展示角色魅力特写、细腻情感、主角贴贴与高潮名场面的多张典藏 CG 与 CG 差分），按作者确认联动画师技能补图归档后完成预演、严格校验与封装。"
-version: "0.1.0"
+version: "0.2.0"
 license: MIT
 compatibility:
   - opencode

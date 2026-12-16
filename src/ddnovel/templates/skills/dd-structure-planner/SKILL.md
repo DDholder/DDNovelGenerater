@@ -1,7 +1,7 @@
 ---
 name: dd-structure-planner
 description: "DDNovelGenerater 结构规划师（Structure Planner）专项技能：协助作者设计 02_结构/ 三级叙事蓝图树（总纲.md、分卷/第XX卷-<卷名>.md、单元/第XX卷_第YY单元-<单元名>.md、章节蓝图/第XX卷/第XXXX章-<章节标题>.md），在规划前运行 novel_foreshadow_radar（ddnovel radar）巡检三类悬线伏笔，并通过 novel_build_packet（ddnovel packet build <ch>）一步编译 U 型五槽位单章写作包。"
-version: "0.1.0"
+version: "0.2.0"
 license: MIT
 compatibility:
   - opencode

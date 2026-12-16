@@ -276,8 +276,8 @@ def _render_codex_skill_markdown(raw_text: str) -> str:
             codex_fm[key] = val
 
     raw_meta = fm_data.get("metadata")
+    codex_meta: dict[str, str] = {}
     if isinstance(raw_meta, dict):
-        codex_meta: dict[str, str] = {}
         display_name = raw_meta.get("display_name")
         phase = raw_meta.get("phase")
         if isinstance(display_name, str) and display_name.strip():
@@ -290,8 +290,9 @@ def _render_codex_skill_markdown(raw_text: str) -> str:
         for k, v in raw_meta.items():
             if isinstance(v, str) and v.strip():
                 codex_meta[str(k)] = v.strip()
-        if codex_meta:
-            codex_fm["metadata"] = codex_meta
+    codex_meta["version"] = str(fm_data.get("version") or __version__).strip()
+    if codex_meta:
+        codex_fm["metadata"] = codex_meta
 
     return _render_frontmatter_md(codex_fm, body)
 
@@ -1135,7 +1136,10 @@ class ProjectInitializer:
                     "确保不会读写错误书库。"
                 )
             rules_tmpl = (self.host_configs_dir / "antigravity.rules.md.tmpl").read_text(encoding="utf-8")
-            rules_path.write_text(rules_tmpl.format(routing_section=routing_section), encoding="utf-8")
+            rules_path.write_text(
+                rules_tmpl.format(routing_section=routing_section, version=__version__),
+                encoding="utf-8",
+            )
             written_files.append(rules_path)
 
         # 6. skills/<role>/SKILL.md
@@ -1227,7 +1231,7 @@ class ProjectInitializer:
                 "确保不会读写错误书库。"
             )
         rules_tmpl = (self.host_configs_dir / "codex.rules.md.tmpl").read_text(encoding="utf-8")
-        rendered_rules = rules_tmpl.format(routing_section=routing_section)
+        rendered_rules = rules_tmpl.format(routing_section=routing_section, version=__version__)
         existing_agents = agents_md_path.read_text(encoding="utf-8") if agents_md_path.is_file() else None
         merged_agents = _upsert_managed_markdown_block(
             existing_agents,

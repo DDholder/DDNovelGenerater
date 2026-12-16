@@ -108,6 +108,7 @@ if TYPE_CHECKING:
 BOOK_DIR_ENV_VAR: Final[str] = "DDNOVEL_BOOK_DIR"
 
 MCP_TOOL_NAMES: Final[tuple[str, ...]] = (
+    "novel_get_version",
     "novel_upsert_setting",
     "novel_list_settings",
     "novel_setting_impact",
@@ -206,7 +207,9 @@ def _render_frontmatter_md(frontmatter: Mapping[str, Any], body: str) -> str:
 
 def _format_response(payload: Mapping[str, Any]) -> str:
     """将结果字典格式化为兼具结构化字段与中文摘要的 UTF-8 JSON 文本。"""
-    return json.dumps(dict(payload), ensure_ascii=False, indent=2)
+    data = dict(payload)
+    data.setdefault("engine_version", __version__)
+    return json.dumps(data, ensure_ascii=False, indent=2)
 
 
 def _format_error(exc: Exception, *, tool_name: str) -> str:
@@ -406,7 +409,43 @@ def create_server(book_dir: Path | str | None = None) -> FastMCP:
         if book_dir is not None and str(book_dir).strip()
         else None
     )
-    mcp = FastMCP("ddnovel")
+    mcp = FastMCP(
+        "ddnovel",
+        version=__version__,
+        instructions=(
+            f"DDNovelGenerater v{__version__} 长篇小说创作工程引擎 MCP 服务端。"
+            "可调用 novel_get_version 查询实时引擎版本号与运行环境信息；"
+            "所有工具响应均自动附带 engine_version 字段。"
+        ),
+    )
+
+    # ------------------------------------------------------------------
+    # 功能域 1: 引擎版本自省 (novel_get_version)
+    # ------------------------------------------------------------------
+
+    @mcp.tool(name="novel_get_version")
+    async def novel_get_version(
+        book_dir: str | None = None,
+    ) -> str:
+        """查询当前运行的 DDNovelGenerater 引擎版本号、MCP 服务版本及运行环境信息。"""
+        resolved_book = (
+            Path(book_dir).expanduser().resolve().as_posix()
+            if book_dir is not None and str(book_dir).strip()
+            else (default_book_dir.as_posix() if default_book_dir is not None else None)
+        )
+        py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+        return _format_response(
+            {
+                "ok": True,
+                "tool": "novel_get_version",
+                "engine_version": __version__,
+                "package": "ddnovel",
+                "mcp_server": "ddnovel",
+                "python_version": py_ver,
+                "book_dir": resolved_book,
+                "summary": f"DDNovelGenerater 当前运行版本为 v{__version__} (Python {py_ver})",
+            }
+        )
 
     # ------------------------------------------------------------------
     # 功能域 2: 设定维护 (novel_upsert_setting / novel_list_settings)
@@ -1125,17 +1164,30 @@ def create_server(book_dir: Path | str | None = None) -> FastMCP:
                     dry_run=dry_run,
                     run_audit=run_audit,
                 )
+                chapter_rel = result.draft_path if dry_run else result.manuscript_path
+                chapter_file = root / chapter_rel
+                chapter_text = (
+                    chapter_file.read_text(encoding="utf-8") if chapter_file.is_file() else None
+                )
+                cues = mgr.inspect_chapter_setting_cues(chapter, chapter_text=chapter_text)
             dumped = result.model_dump(mode="json")
             mode_tag = "[预览模式]" if dry_run else "[已落盘]"
+            summary = (
+                f"🏛️ {mode_tag} 第 {result.chapter} 章已定稿归档：`{result.draft_path}` -> "
+                f"`{result.manuscript_path}` (TTL 清理过程文件: {len(result.cleaned_paths)} 个)"
+            )
+            if cues.get("requires_user_confirmation"):
+                summary += (
+                    "；请核对 `setting_review_cues` 检查是否有持久演进设定、解锁机密或新涌现设定需要更新/新增，"
+                    "并先向用户确认后再改动 `01_设定集/`"
+                )
             return _format_response(
                 {
                     "ok": True,
                     "tool": "novel_promote_chapter",
                     **dumped,
-                    "summary": (
-                        f"🏛️ {mode_tag} 第 {result.chapter} 章已定稿归档：`{result.draft_path}` -> "
-                        f"`{result.manuscript_path}` (TTL 清理过程文件: {len(result.cleaned_paths)} 个)"
-                    ),
+                    "setting_review_cues": cues,
+                    "summary": summary,
                 }
             )
         except (FileNotFoundError, KeyError, ValueError, ValidationError) as exc:

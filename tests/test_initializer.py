@@ -855,3 +855,30 @@ def test_global_codex_and_antigravity_install_deduplicate_agents_skills(
         assert (fake_codex_home / "skills" / role / "SKILL.md").is_file()
         assert not (fake_agents_skills / role).exists()
     assert (unrelated_dir / "SKILL.md").is_file()
+
+
+
+def test_rendered_host_configs_and_codex_skills_expose_engine_version(tmp_path: Path) -> None:
+    """验证 Antigravity 与 Codex 宿主渲染产物与 Codex Skill metadata 均包含当前版本号。"""
+    agy_dir = tmp_path / "agy_plugin"
+    install_antigravity_plugin(plugin_dir=agy_dir, mcp_command=["ddnovel-mcp"])
+    agy_rules = (agy_dir / "rules" / "AGENTS.md").read_text(encoding="utf-8")
+    assert f"v{__version__}" in agy_rules
+    assert "novel_get_version" in agy_rules
+
+    codex_dir = tmp_path / "codex_home"
+    ProjectInitializer(mcp_command=["ddnovel-mcp"]).install_global_plugin(
+        HostKind.CODEX,
+        plugin_dir=codex_dir,
+    )
+    codex_rules = (codex_dir / "AGENTS.md").read_text(encoding="utf-8")
+    assert f"v{__version__}" in codex_rules
+    assert "novel_get_version" in codex_rules
+
+    codex_skill_text = (codex_dir / "skills" / "dd-state-curator" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    end_idx = codex_skill_text.find("\n---\n", 4)
+    assert end_idx != -1
+    codex_fm = yaml.safe_load(codex_skill_text[4:end_idx])
+    assert codex_fm["metadata"]["version"] == __version__

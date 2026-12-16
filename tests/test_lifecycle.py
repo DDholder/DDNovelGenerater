@@ -907,3 +907,102 @@ def test_export_manuscript_txt_merges_sorted_chapters_and_filters(tmp_path: Path
         custom_text = (tmp_path / "custom_v1.txt").read_text(encoding="utf-8")
         assert "《霜月战线》" not in custom_text
         assert custom_text.startswith("# 第 2 章 暗潮")
+
+
+
+def test_inspect_chapter_setting_cues_detects_involved_missing_unlocked_and_frequent_npc(
+    tmp_path: Path,
+) -> None:
+    book_dir = _make_minimal_book(tmp_path, current_chapter=5)
+    (book_dir / "01_settings" / "characters" / "char_hero.md").write_text(
+        (
+            "---\n"
+            "id: char_hero\n"
+            "name: 陆沉\n"
+            "category: character\n"
+            "---\n\n"
+            "## [核心]\n"
+            "少年剑客。\n\n"
+            "## [机密]\n"
+            "真实身世为前朝皇子。\n"
+        ),
+        encoding="utf-8",
+    )
+    npc_dir = book_dir / "01_settings" / "characters" / "npc"
+    npc_dir.mkdir(parents=True, exist_ok=True)
+    (npc_dir / "npc_keeper.md").write_text(
+        (
+            "---\n"
+            "id: npc_keeper\n"
+            "name: 守阁老者\n"
+            "category: character\n"
+            "role_tier: npc\n"
+            "---\n\n"
+            "## [核心]\n"
+            "藏书阁看门老人。\n"
+        ),
+        encoding="utf-8",
+    )
+    (book_dir / "02_structure" / "blueprints" / "vol_01" / "ch_0005.md").write_text(
+        (
+            "---\n"
+            "chapter: 5\n"
+            "volume_id: vol_01\n"
+            "title: 破境寻踪\n"
+            "pov: char_hero\n"
+            "cast:\n"
+            "  characters:\n"
+            "    - char_hero\n"
+            "    - npc_keeper\n"
+            "  factions:\n"
+            "    - fac_unregistered\n"
+            "unlock_secrets:\n"
+            "  - char_hero\n"
+            "---\n"
+        ),
+        encoding="utf-8",
+    )
+    facts_lines = [
+        ChapterFactRecord(
+            ch=ch_idx,
+            volume_id="vol_01",
+            summary=f"第{ch_idx}章过渡",
+            facts=[f"守阁老者第{ch_idx}次现身"],
+            entities=["npc_keeper"],
+        ).model_dump_json()
+        for ch_idx in range(1, 5)
+    ]
+    (book_dir / "03_state" / "history" / "vol_01_facts.jsonl").write_text(
+        "\n".join(facts_lines) + "\n",
+        encoding="utf-8",
+    )
+
+    with LifecycleManager(book_dir) as lm:
+        cues = lm.inspect_chapter_setting_cues(
+            5,
+            chapter_text="夜色下，陆沉走进藏书阁拜访守阁老者。",
+            npc_promotion_threshold=5,
+        )
+        assert cues["chapter"] == 5
+        assert cues["requires_user_confirmation"] is True
+        assert {item["entity_id"] for item in cues["involved_entities"]} == {
+            "char_hero",
+            "npc_keeper",
+        }
+        assert cues["unlocked_secret_entities"] == [
+            {"entity_id": "char_hero", "name": "陆沉", "has_secret_slice": True}
+        ]
+        assert cues["missing_setting_ids"] == ["fac_unregistered"]
+        assert cues["frequent_npcs_for_promotion"] == [
+            {
+                "entity_id": "npc_keeper",
+                "name": "守阁老者",
+                "appearance_chapters": 5,
+                "threshold": 5,
+            }
+        ]
+        assert any("第5章起" in item for item in cues["review_checklist"])
+
+        empty_cues = lm.inspect_chapter_setting_cues(9, chapter_text="无关路人走过长街。")
+        assert empty_cues["requires_user_confirmation"] is False
+        assert empty_cues["involved_entities"] == []

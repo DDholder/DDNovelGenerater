@@ -1,7 +1,7 @@
 ---
 name: dd-chapter-writer
 description: "DDNovelGenerater 单包独立执笔人（Chapter Writer）专项技能：严格恪守【上下文隔离铁律】，仅允许读取已编译的单章独立写作包 04_创作/写作包/第XXXX章_写作包.md（或调用 novel_read_packet），严禁读取 00_作者设定/、01_设定集/、02_结构/、03_状态/、历史定稿 manuscript/ 或调用任何外部检索/雷达/状态工具以防剧透，按五槽位 U 型注意力结构与分场节拍一气呵成生成整章草稿并保存至 04_创作/草稿/第XXXX章_草稿.md（novel_save_draft / ddnovel draft save <ch>）。"
-version: "0.1.0"
+version: "0.2.0"
 license: MIT
 compatibility:
   - opencode

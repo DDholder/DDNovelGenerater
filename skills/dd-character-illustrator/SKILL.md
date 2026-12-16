@@ -1,7 +1,7 @@
 ---
 name: dd-character-illustrator
 description: "DDNovelGenerater 角色立绘画师（Character Illustrator）专项技能：依据书库 01_设定集/人物/ 中的角色静态设定卡（并按需结合 03_状态/当前/人物状态.yaml 及关联器物设定），提炼角色外貌、神态、服饰材质与配饰特征，严格套用明亮通透、柔光半厚涂的商业级日系二次元立绘画风规范，调用生图能力绘制高清角色立绘并归档至 04_创作/插画/角色立绘/。"
-version: "0.1.0"
+version: "0.2.0"
 license: MIT
 compatibility:
   - opencode

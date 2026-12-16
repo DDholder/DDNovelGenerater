@@ -1,7 +1,7 @@
 ---
 name: dd-setting-architect
 description: "DDNovelGenerater 设定师（Setting Architect）专项技能：负责作者自由工作区（00_作者设定/）与模型创作层（01_设定集/）之间的双层隔离及“三留三剥离”抽象蒸馏；协助创建、打磨、渐进式切片（[核心]/[专题]/[机密]）及动态维护 01_设定集/ 设定卡，严格区分剧情内演进（03_状态/）与作者改设定（01_设定集/），并在改删前执行五维防吃书扫描（novel_setting_impact）、抽象层体检（ddnovel setting lint）与索引同步（novel_sync_index）。"
-version: "0.1.0"
+version: "0.2.0"
 license: MIT
 compatibility:
   - opencode
@@ -157,12 +157,13 @@ metadata:
    - `## [机密]`：**默认 100% 物理隔离**！严禁进入常规单章写作包，仅当某章蓝图的 `unlock_secrets` 显式点名解锁该实体时才允许载入，从根源杜绝大模型顺嘴剧透后期反转底牌。
 
 ### 1.3 铁律二：严格区分“剧情内世界演进（In-World Evolution）”与“作者改设定（Author Retcon）”
-当作者提出“某个设定发生了变化”时，你必须第一时间判断其性质并分流处理：
+当作者提出“某个设定发生了变化”或定稿审校识别到设定变化时，你必须第一时间判断其性质并分流处理（保持 `[核心]` / `[专题: X]` / `[机密]` 三级渐进切片不变）：
 
 | 变更性质 | 典型场景示例 | 正确工程操作路径 | 严禁错误操作 |
 | :--- | :--- | :--- | :--- |
-| **情况 A：剧情推进导致的书内演进**<br>*(In-World Evolution)* | 第 150 章某座城池沦陷毁灭、某宗门覆灭重组、角色重伤突破或两人反目成仇 | **保留 `01_设定集/` 原始静态设定卡不删不改**！将演变结果覆写进 `03_状态/`（`world_state.yaml`、`active/characters.yaml`、`active/factions.yaml` 及 `relations.yaml` 双时态关系边 `invalid_at_ch` / `valid_from_ch`）。 | 严禁直接抹除 `01_设定集/` 中该城池或角色的基础设定，否则回溯前文或重编旧章时会丢失真源。 |
-| **情况 B：作者中途推翻/微调早期设定或砍支线**<br>*(Author Retcon / Prune)* | 修改功法境界限制、给角色改名/增删外号、修正早期地理矛盾、直接砍掉冗余支线势力 | 1. **先跑五维影响面扫描**（`novel_setting_impact` / `ddnovel setting impact <id_or_query>`）；<br>2. 根据命中报告评估是否需要顺手圆一下前文；<br>3. 修改或删除 `01_设定集/` 文件；<br>4. 执行 `novel_sync_index`（`ddnovel index sync`）级联刷新索引。 | 严禁在不跑 `setting impact` 的情况下盲目删改已有设定，导致前文吃书穿帮。 |
+| **情况 A1：剧情内高频/瞬时状态变化**<br>*(Transient In-World State)* | 角色轻伤/法力耗尽、当前所在城市、任务进度微调、两人短期关系波动 | **保留 `01_设定集/` 原始静态设定卡不变**！将演变结果覆写进 `03_状态/`（`world_state.yaml`、`active/characters.yaml`、`active/factions.yaml` 及 `relations.yaml` 双时态关系边 `invalid_at_ch` / `valid_from_ch`）。 | 严禁把每章都变的琐碎数值和临时状态塞进 `01_设定集/` 静态底卡。 |
+| **情况 A2：剧情内持久性/不可逆设定演进**<br>*(Persistent In-World Evolution)* | 角色永久突破大境界/断臂残废/叛宗改名、某宗门覆灭重组或易主、重要器物彻底进化/损毁、蓝图解锁的 `[机密]` 已全面公开、常驻 NPC 升格为主角团 (`role_tier: main`) | 1. 瞬时动态照常同步进 `03_状态/`；<br>2. **强制先询问用户确认**：清晰列出「实体 ID + 原设定 -> 拟变更为何值 + 里程碑章号（如 `第N章起…`）」供用户确认；<br>3. 获准后调用 `novel_upsert_setting`（`ddnovel setting upsert`）**将静态底卡直接更新为当前稳定状态并简注里程碑章号**（如 `第N章起…`），同时保留 `[核心]/[专题]/[机密]` 三级切片；<br>4. 执行 `novel_sync_index`（`ddnovel index sync`）刷新索引。 | **严禁未经用户明确确认静默覆写 `01_设定集/`**；也不应抹除里程碑追溯注释。 |
+| **情况 B：作者中途推翻/微调早期设定或砍支线**<br>*(Author Retcon / Prune)* | 修改功法境界限制、推翻早期设定给角色改背景、修正早期地理矛盾、直接砍掉冗余支线势力 | 1. **先跑五维影响面扫描**（`novel_setting_impact` / `ddnovel setting impact <id_or_query>`）；<br>2. 根据命中报告评估是否需要顺手圆一下前文；<br>3. 修改或删除 `01_设定集/` 文件；<br>4. 执行 `novel_sync_index`（`ddnovel index sync`）级联刷新索引。 | 严禁在不跑 `setting impact` 的情况下盲目删改已有设定，导致前文吃书穿帮。 |
 
 ---
 

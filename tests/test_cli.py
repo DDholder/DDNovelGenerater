@@ -384,6 +384,8 @@ def test_cli_promote_state_index_search_thread_history_and_audit(tmp_path: Path)
     prom_ok = runner.invoke(app, ["chapter", "promote", "1", "-d", str(book_dir)])
     assert prom_ok.exit_code == 0, prom_ok.output
     assert (book_dir / "04_创作" / "定稿" / "第01卷" / "第0001章-深夜来电.md").is_file()
+    assert "设定演进与新增审校线索" in prom_ok.output
+    assert "本章涉及设定" in prom_ok.output
 
     # state update / record-outcome 沉淀第 1 章摘要与事实并更新角色、关系与伏笔
     state_up = runner.invoke(

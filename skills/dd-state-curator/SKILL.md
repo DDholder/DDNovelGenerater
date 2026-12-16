@@ -1,7 +1,7 @@
 ---
 name: dd-state-curator
 description: "DDNovelGenerater 场记与审校员（State Curator）专项技能：负责草稿审改后的穿帮与一致性体检（novel_audit_consistency / ddnovel audit <ch>）、正式定稿入库与过程文件 TTL 自动清理（novel_promote_chapter / ddnovel chapter promote <ch>）、提炼百字摘要与 3~5 条高密度原子事实（第XX卷_事实.jsonl）、直接覆写 03_状态/ 当前状态截面与双时态关系网（novel_record_chapter_outcome / ddnovel state update）、新涌现设定反哺入库（01_设定集/），以及执行四级可控遗忘与瘦身（state gc / setting prune / thread drop / history compact）。"
-version: "0.1.0"
+version: "0.2.0"
 license: MIT
 compatibility:
   - opencode
@@ -139,13 +139,17 @@ metadata:
    - 本章推进的伏笔更新 `last_progressed_at: N` 并视情况设为 `active` 或转入 `dormant`；
    - 本章揭晓回收完毕的伏笔设为 `status: resolved`（随后可由 `state gc` 归入冷库）。
 
-### 第 5 步：草稿新涌现设定反哺入库（Back-Porting to `01_设定集/`）
-若本章定稿中新增了后续还会复用的配角、地点、组织或重要道具：
-- 调用 `novel_upsert_setting`（`ddnovel setting upsert`）在 `01_设定集/<分类>/<id>-<对象名>.md` 中建立对应设定卡（含 `## [核心]` 速写）；其中有长期/重要戏份但未达主要角色规格的配角，应设置 `role_tier="npc"`（或快捷 `category="npc"`，推荐 `npc_` 前缀），精简写入 `01_设定集/人物/NPC/`；一次性龙套仍不建卡；
-- **坚持“三留三剥离”抽象沉淀**：仅记录该实体的客观身份属性、抽象行为机制与能力/规则边界，严禁把本章草稿中的具体台词原句、临场小动作或一次性场面照抄塞进静态设定卡（零散备忘或扩展随笔应交由作者放进 `00_作者设定/`）；
-- **遵守创作消费契约**：`01_设定集/` 即创作消费版，不新增第三层；比喻措辞不能沉淀为世界事实，行为倾向注明适用情境，表达意图不充当人物已知信息。保留必要客观描述与作者明确指定的表达用途。
-- 若返回的 `abstraction_warnings` 非空，须逐项复核后处理；告警为空也不能替代语义审校，获准保留的表达不因文字重合而自动删除；
-- 调用 `novel_sync_index`（`ddnovel index sync`）刷新 `.ddnovel/index.sqlite` 派生索引。
+### 第 5 步：设定演进与新增识别（强制人工确认门禁）
+`novel_promote_chapter`（`ddnovel chapter promote`）会自动返回本章的只读审校线索 `setting_review_cues`（包含 `involved_entities`、`unlocked_secret_entities`、`missing_setting_ids`、`frequent_npcs_for_promotion`、`review_checklist`）。你必须结合本章定稿正文与该线索，逐项扫描是否存在以下两类 `01_设定集/` 变更需求：
+1. **既有设定的持久性演进**：如涉及角色永久突破大境界/断臂破相/叛宗易名、组织势力覆灭重组/改旗易帜、器物彻底进阶或损毁、蓝图已解锁 `[机密]` 内容转为公开核心设定，或 `frequent_npcs_for_promotion` 中的常驻 NPC 已达长期高频戏份建议升格为 `role_tier="main"`；注意区分于瞬时/高频状态波动（如轻伤消耗、当前所在地等仍仅记入 `03_状态/`）；
+2. **新涌现需建卡的设定**：如定稿中新增了后续还会复用的配角、NPC、地点、组织或重要道具（含 `missing_setting_ids` 中蓝图已引用但尚无底卡的实体）；有长期/重要戏份但未达主要角色规格的配角，建议 `role_tier="npc"`（或快捷 `category="npc"`，推荐 `npc_` 前缀，存放于 `01_设定集/人物/NPC/`）；一次性龙套仍不建卡。
+
+- **强制人工确认门禁（禁止静默覆盖）**：在修改或新建任何 `01_设定集/` 设定卡之前，**必须先向用户展示清晰的确认清单**（写明每个实体的拟改/拟增字段、变更前 -> 变更后摘要，以及拟标注的里程碑章号如 `第N章起…`），并**明确询问用户是否应用这些变化**；若用户拒绝或仅勾选部分项，只执行用户确认的变更，其余演进保持在 `03_状态/`。
+- **确认后的合规入库执行**：待用户确认后，调用 `novel_upsert_setting`（`ddnovel setting upsert`）更新既有卡当前状态（简注里程碑章号 `第N章起…`，保持 `## [核心]` / `## [专题: X]` / `## [机密]` 三级切片不变）或建立新卡，并严格遵守：
+  - **坚持“三留三剥离”抽象沉淀**：仅记录该实体的客观身份属性、抽象行为机制与能力/规则边界，严禁把本章草稿中的具体台词原句、临场小动作或一次性场面照抄塞进静态设定卡（零散备忘或扩展随笔应交由作者放进 `00_作者设定/`）；
+  - **遵守创作消费契约**：`01_设定集/` 即创作消费版，不新增第三层；比喻措辞不能沉淀为世界事实，行为倾向注明适用情境，表达意图不充当人物已知信息。保留必要客观描述与作者明确指定的表达用途。
+  - 若返回的 `abstraction_warnings` 非空，须逐项复核后处理；告警为空也不能替代语义审校，获准保留的表达不因文字重合而自动删除；
+  - 变更完成后调用 `novel_sync_index`（`ddnovel index sync`）刷新 `.ddnovel/index.sqlite` 派生索引。
 
 ---
 

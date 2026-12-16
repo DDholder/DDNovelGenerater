@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from ddnovel import __version__
 from ddnovel.mcp_server import (
     BOOK_DIR_ENV_VAR,
     MCP_TOOL_NAMES,
@@ -840,5 +841,97 @@ def test_mcp_npc_create_filter_and_promote_demote_migration(tmp_path: Path) -> N
         assert keep_res["setting"]["role_tier"] == "main"
         assert promoted_path.is_file()
         assert not npc_path.exists()
+
+    asyncio.run(_run())
+
+
+
+def test_mcp_promote_chapter_returns_setting_review_cues(tmp_path: Path) -> None:
+    """验证 novel_promote_chapter 返回设定演进与新增审校线索，并提示须经用户确认。"""
+    book_dir = tmp_path / "promote_cues_book"
+    init_book(
+        book_dir,
+        title="山河演进录",
+        author="测试作者",
+        genre_profile="general",
+        include_samples=True,
+    )
+
+    async def _run() -> None:
+        server = create_server(book_dir=book_dir)
+        await server.call_tool(
+            "novel_save_draft",
+            {
+                "chapter": 1,
+                "content": "# 第 1 章：深夜来电\n\n陆沉在滨海高新区创研园接过银色移动盘，正式踏入新局。",
+            },
+            run_middleware=False,
+        )
+        promote_res = _extract_payload(
+            await server.call_tool(
+                "novel_promote_chapter",
+                {"chapter": 1, "dry_run": True},
+                run_middleware=False,
+            )
+        )
+        assert promote_res["ok"] is True
+        cues = promote_res["setting_review_cues"]
+        assert cues["chapter"] == 1
+        assert cues["requires_user_confirmation"] is True
+        involved_ids = {item["entity_id"] for item in cues["involved_entities"]}
+        assert "char_protagonist" in involved_ids
+        assert len(cues["review_checklist"]) >= 1
+        assert "setting_review_cues" in promote_res["summary"]
+        assert "确认" in promote_res["summary"]
+
+    asyncio.run(_run())
+
+
+
+def test_mcp_server_exposes_version_in_metadata_tool_and_responses(tmp_path: Path) -> None:
+    """验证 MCP 服务元数据、novel_get_version 工具与所有工具响应均暴露当前引擎版本号。"""
+
+    async def _run() -> None:
+        server = create_server()
+        assert server.version == __version__
+        assert __version__ in (server.instructions or "")
+        assert "novel_get_version" in (server.instructions or "")
+
+        ver_res = _extract_payload(
+            await server.call_tool("novel_get_version", {}, run_middleware=False)
+        )
+        assert ver_res["ok"] is True
+        assert ver_res["tool"] == "novel_get_version"
+        assert ver_res["engine_version"] == __version__
+        assert ver_res["package"] == "ddnovel"
+        assert f"v{__version__}" in ver_res["summary"]
+
+        book_dir = tmp_path / "ver_book"
+        init_book(
+            book_dir,
+            title="版本校验测试",
+            author="测试作者",
+            genre_profile="general",
+            include_samples=False,
+        )
+        ok_res = _extract_payload(
+            await server.call_tool(
+                "novel_list_settings",
+                {"book_dir": str(book_dir)},
+                run_middleware=False,
+            )
+        )
+        assert ok_res["ok"] is True
+        assert ok_res["engine_version"] == __version__
+
+        err_res = _extract_payload(
+            await server.call_tool(
+                "novel_inspect_entity",
+                {"entity_id": "char_does_not_exist", "book_dir": str(book_dir)},
+                run_middleware=False,
+            )
+        )
+        assert err_res["ok"] is False
+        assert err_res["engine_version"] == __version__
 
     asyncio.run(_run())

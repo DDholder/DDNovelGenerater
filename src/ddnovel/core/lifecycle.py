@@ -63,6 +63,7 @@ from .schemas import (
     ChapterFactRecord,
     CharacterState,
     CharacterStateFile,
+    CharacterTier,
     CompactResult,
     DropResult,
     EntityId,
@@ -78,6 +79,7 @@ from .schemas import (
     PromoteResult,
     PruneReport,
     RelationsFile,
+    SettingCategory,
     SettingDoc,
     StyleGuide,
     TemporalRelation,
@@ -384,6 +386,164 @@ class LifecycleManager:
             cleaned_paths=[self._rel_posix(p) for p in cleaned_abs],
             dry_run=False,
         )
+
+    def inspect_chapter_setting_cues(
+        self,
+        chapter_num: int,
+        *,
+        chapter_text: str | None = None,
+        npc_promotion_threshold: int = 5,
+    ) -> dict[str, Any]:
+        """在章节定稿时提取设定演进与新增审校线索（纯只读提示，不改写设定）。"""
+        ch = _validate_non_bool_int(chapter_num, name="chapter_num", min_value=1)
+        threshold = _validate_non_bool_int(
+            npc_promotion_threshold, name="npc_promotion_threshold", min_value=1
+        )
+        settings_map = self._load_all_settings()
+        bp_pair = self._locate_blueprint_for_chapter(ch)
+        bp = bp_pair[0] if bp_pair is not None else None
+
+        text = chapter_text
+        if text is None:
+            manuscript_dir = resolve_manuscript_dir(self._book_dir)
+            prose_pairs = self._collect_prose_files(ch)
+            selected_path: Path | None = None
+            for _, prose_path in prose_pairs:
+                if prose_path.is_relative_to(manuscript_dir):
+                    selected_path = prose_path
+                    break
+            if selected_path is None and prose_pairs:
+                selected_path = prose_pairs[0][1]
+            text = selected_path.read_text(encoding="utf-8") if selected_path is not None else ""
+
+        bp_entity_ids = bp.all_entity_ids() if bp is not None else []
+        matched_ids: list[str] = []
+        if settings_map and text:
+            matcher = AliasMatcher(
+                [doc for doc, _ in settings_map.values()],
+                archive_non_active=False,
+            )
+            matched_ids = [
+                hit.entity_id for hit in matcher.scan_text(text, include_archived=True)
+            ]
+
+        all_candidate_ids = _dedupe_strs([*bp_entity_ids, *matched_ids])
+        missing_setting_ids = [eid for eid in bp_entity_ids if eid not in settings_map]
+
+        involved_entities: list[dict[str, Any]] = []
+        for eid in all_candidate_ids:
+            pair = settings_map.get(eid)
+            if pair is None:
+                continue
+            doc = pair[0]
+            involved_entities.append(
+                {
+                    "entity_id": eid,
+                    "name": doc.name,
+                    "category": doc.category.value,
+                    "role_tier": doc.role_tier.value if doc.role_tier is not None else None,
+                    "status": doc.status.value,
+                }
+            )
+
+        unlocked_secret_entities: list[dict[str, Any]] = []
+        if bp is not None:
+            for eid in bp.unlock_secrets:
+                pair = settings_map.get(eid)
+                doc = pair[0] if pair is not None else None
+                unlocked_secret_entities.append(
+                    {
+                        "entity_id": eid,
+                        "name": doc.name if doc is not None else None,
+                        "has_secret_slice": bool(doc.secret_text) if doc is not None else False,
+                    }
+                )
+
+        fact_chapters_by_entity: dict[str, set[int]] = {}
+        for facts_path in list_facts_files(self._book_dir):
+            if not facts_path.is_file():
+                continue
+            for raw_line in facts_path.read_text(encoding="utf-8").splitlines():
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = ChapterFactRecord.model_validate_json(line)
+                except ValidationError:
+                    continue
+                for eid in rec.entities:
+                    fact_chapters_by_entity.setdefault(eid, set()).add(rec.ch)
+
+        involved_id_set = {item["entity_id"] for item in involved_entities}
+        frequent_npcs_for_promotion: list[dict[str, Any]] = []
+        for eid, (doc, _) in sorted(settings_map.items()):
+            if doc.category != SettingCategory.CHARACTER or doc.role_tier != CharacterTier.NPC:
+                continue
+            seen_chapters = set(fact_chapters_by_entity.get(eid, set()))
+            if eid in involved_id_set:
+                seen_chapters.add(ch)
+            if len(seen_chapters) >= threshold:
+                frequent_npcs_for_promotion.append(
+                    {
+                        "entity_id": eid,
+                        "name": doc.name,
+                        "appearance_chapters": len(seen_chapters),
+                        "threshold": threshold,
+                    }
+                )
+
+        review_checklist: list[str] = []
+        if involved_entities:
+            names_preview = "、".join(
+                f"{item['name']}({item['entity_id']})" for item in involved_entities[:6]
+            )
+            suffix = " 等" if len(involved_entities) > 6 else ""
+            review_checklist.append(
+                f"核对本章涉及的 {len(involved_entities)} 项既有设定（{names_preview}{suffix}）"
+                "是否发生持久性设定演进（如境界/阵营/身份/核心特征定型变化）；"
+                f"若有，待用户确认后更新 01_设定集/ 并标注里程碑章号（如“第{ch}章起…”）。"
+            )
+        if unlocked_secret_entities:
+            unlocked_preview = "、".join(
+                f"{item['name'] or item['entity_id']}({item['entity_id']})"
+                for item in unlocked_secret_entities
+            )
+            review_checklist.append(
+                f"本章蓝图解锁了机密切片（{unlocked_preview}），确认是否需将已明朗信息从 [机密] 升格或同步至公开切片。"
+            )
+        if missing_setting_ids:
+            review_checklist.append(
+                f"蓝图引用但 01_设定集/ 尚无设定卡的 ID：{', '.join(missing_setting_ids)}，"
+                "请确认是否需新建对应设定卡。"
+            )
+        if frequent_npcs_for_promotion:
+            npc_preview = "、".join(
+                f"{item['name']}({item['entity_id']}, {item['appearance_chapters']}章)"
+                for item in frequent_npcs_for_promotion
+            )
+            review_checklist.append(
+                f"高频 NPC（{npc_preview}）已达到升格建议阈值，可询问用户是否将其 role_tier 升格为 main。"
+            )
+        review_checklist.append(
+            "检查本章正文是否新涌现后续复用的角色/NPC/组织/地点/道具；"
+            "任何对 01_设定集/ 的变更或新增都必须先向用户列出清单并征得确认后执行。"
+        )
+
+        requires_user_confirmation = bool(
+            involved_entities
+            or unlocked_secret_entities
+            or missing_setting_ids
+            or frequent_npcs_for_promotion
+        )
+        return {
+            "chapter": ch,
+            "involved_entities": involved_entities,
+            "unlocked_secret_entities": unlocked_secret_entities,
+            "missing_setting_ids": missing_setting_ids,
+            "frequent_npcs_for_promotion": frequent_npcs_for_promotion,
+            "requires_user_confirmation": requires_user_confirmation,
+            "review_checklist": review_checklist,
+        }
 
     def _resolve_chapter_title(self, chapter_num: int, draft_text: str) -> str:
         """按草稿 Frontmatter -> 正文标题 -> 蓝图标题优先级提取定稿干净副标题。"""
